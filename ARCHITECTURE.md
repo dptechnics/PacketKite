@@ -1,5 +1,21 @@
 # PacketKite M0 and M1
 
+## M1a renderer experiment
+
+`src/main.rs` constructs one shared application type and delegates the native
+loop to eframe (default glow) or `src/software.rs` (software). Both feed the
+same egui editor, appearance, collection, transport and response code. The
+software host uses winit and egui-winit for events and platform output. Each
+window owns its state, context, texture mirror and softbuffer surface. Tokio
+completions wake the event loop by proxy. Native redraws are immediate and
+egui animation requests use a deadline. The opt-in review feature exercises
+additional empty editors without workspace or document sharing.
+
+See [M1a results](measurements/SOFTWARE_RENDERER.md) and the [vendored
+rasterizer changes](vendor/egui_software_backend/README.md).
+
+## M0 and M1 baseline
+
 DESIGN.md governs product behavior. One stable Rust package separates a desktop binary from a headless library.
 
 * desktop owns a temporary GET and one open collection. A selected index refers into shared drafts. Eframe/egui 0.38.1 (MIT or Apache-2.0) provides native input, clipboard and scaling. Start with glow, default fonts, X11 and Wayland. Measure driver overhead before committing to a renderer. rfd (MIT) supplies native file selection.

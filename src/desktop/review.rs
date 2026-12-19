@@ -58,7 +58,7 @@ fn fixture(app: &mut Desktop, ctx: &egui::Context, mode: &str) -> tempfile::Temp
     app.dispatch(ctx);
     dir
 }
-use eframe::egui;
+
 use std::time::{Duration, Instant};
 pub struct Probe {
     app: Desktop,
@@ -67,11 +67,20 @@ pub struct Probe {
     mode: String,
     first: Option<u128>,
     reported: bool,
+    exercise: super::exercise::Exercise,
+    #[cfg(not(feature = "software"))]
+    children: Vec<std::sync::Arc<std::sync::Mutex<Desktop>>>,
 }
 impl Probe {
     pub fn new(mut app: Desktop, start: Instant, ctx: &egui::Context) -> Self {
         let mode = std::env::var("KITE_PROBE").unwrap_or_default();
         let mut temp = None;
+        if mode == "tree" {
+            temp = Some(super::exercise::tree(&mut app));
+        }
+        if mode == "selection" {
+            app.draft.url = "http://127.0.0.1/Δ/Été/東京".into();
+        }
         if matches!(mode.as_str(), "launch" | "populated" | "conflict") {
             ctx.set_pixels_per_point(scale());
             ctx.set_theme(if std::env::var_os("KITE_DARK").is_some() {
@@ -90,25 +99,103 @@ impl Probe {
             mode,
             first: None,
             reported: false,
+            exercise: Default::default(),
+            #[cfg(not(feature = "software"))]
+            children: Vec::new(),
         }
     }
 }
-impl eframe::App for Probe {
-    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-        if self.mode == "launch" {
+impl Probe {
+    pub fn input(&mut self, input: &mut egui::RawInput) {
+        if self.mode == "picker" && self.start.elapsed().as_secs() >= 2 && self.first.is_none() {
             input.focused = true;
+            input.events.push(egui::Event::Key {
+                key: egui::Key::O,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            });
+            self.first = Some(0);
+        }
+        self.exercise.input(&self.mode, input);
+        if matches!(self.mode.as_str(), "launch" | "typing" | "selection") {
+            input.focused = true;
+            if self.mode == "selection"
+                && self.start.elapsed().as_millis() > 500
+                && self.first.is_none()
+            {
+                input.events.push(egui::Event::Key {
+                    key: egui::Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::COMMAND,
+                });
+                self.first = Some(0);
+            }
         }
     }
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    pub fn draw(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         match self.mode.as_str() {
             "empty" => {}
             "label" => {
                 ui.label("Renderer baseline");
             }
-            _ => self.app.ui(ui, frame),
+            _ => self.app.draw(ui),
         }
-        if matches!(self.mode.as_str(), "launch" | "populated" | "conflict") {
+        if self.mode == "multi" {
+            #[cfg(not(feature = "software"))]
+            {
+                let extra = match self.start.elapsed().as_secs() / 5 {
+                    1 => 1,
+                    2 => 2,
+                    3 => 4,
+                    _ => 0,
+                };
+                self.children.resize_with(extra, Default::default);
+                for (i, child) in self.children.iter().enumerate() {
+                    let child = child.clone();
+                    ctx.show_viewport_deferred(
+                        egui::ViewportId::from_hash_of(("review", i)),
+                        egui::ViewportBuilder::default()
+                            .with_title("PacketKite review")
+                            .with_active(false)
+                            .with_inner_size([1280., 800.]),
+                        move |ui, _| {
+                            if let Ok(mut child) = child.lock() {
+                                child.draw(ui);
+                            }
+                        },
+                    );
+                }
+                ctx.request_repaint_after(Duration::from_millis(250));
+            }
+            return;
+        }
+        if self.mode == "picker" {
+            if self.app.opening.is_some() {
+                self.reported = true;
+            } else if self.reported {
+                assert!(self.app.file.is_none() && self.app.message.is_none());
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        if matches!(
+            self.mode.as_str(),
+            "typing" | "theme" | "tree" | "body" | "resize" | "receive"
+        ) {
+            self.exercise
+                .run(&self.mode, &ctx, &mut self.app, self.start);
+            return;
+        }
+        if matches!(
+            self.mode.as_str(),
+            "launch" | "populated" | "conflict" | "selection"
+        ) {
             if self.reported {
                 self.app.closing = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -142,6 +229,13 @@ impl eframe::App for Probe {
                 ctx.pixels_per_point()
             );
             if self.mode == "once" {
+                if std::env::var_os("KITE_TIMING").is_some() {
+                    std::fs::write(
+                        ".local/m1a/launch.txt",
+                        format!("{},{elapsed}", self.first.unwrap_or_default()),
+                    )
+                    .unwrap();
+                }
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 ctx.request_repaint_after(Duration::from_secs(if idle { 76 } else { 17 }));

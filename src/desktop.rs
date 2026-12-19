@@ -1,4 +1,4 @@
-use eframe::egui::{self, *};
+use egui::*;
 pub mod appearance;
 mod editor;
 mod response;
@@ -12,6 +12,8 @@ use style::{PAD, colors, heading};
 use tokio::task::JoinHandle;
 
 mod collection;
+#[cfg(feature = "review")]
+mod exercise;
 #[cfg(feature = "review")]
 pub mod review;
 use collection::Collection;
@@ -80,16 +82,12 @@ impl Desktop {
         }
     }
 }
-impl eframe::App for Desktop {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        self.draw(ui);
-    }
-}
+
 #[cfg(test)]
 mod tests;
 
 impl Desktop {
-    fn draw(&mut self, ui: &mut Ui) {
+    pub(crate) fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         if let Some(message) = self.appearance.poll(&ctx) {
             self.message = Some(message);

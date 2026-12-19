@@ -4,13 +4,26 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
+autoexamples = false
+
+[[example]]
+name = "loopback"
 
 [features]
+default = ["glow"]
+glow = ["dep:eframe"]
+software = ["dep:egui-winit", "dep:winit", "dep:softbuffer", "dep:egui_software_backend", "dep:bytemuck"]
 review = ["dep:png"]
 
 [dependencies]
 png = { version = "0.18", optional = true }
-eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard", "wayland", "x11"] }
+egui = { version = "=0.38.1", features = ["default_fonts"] }
+egui-winit = { version = "=0.38.1", optional = true, default-features = false, features = ["clipboard", "wayland", "x11"] }
+winit = { version = "0.30.13", optional = true }
+softbuffer = { version = "0.4.8", optional = true, default-features = false, features = ["x11", "x11-dlopen", "wayland", "wayland-dlopen"] }
+bytemuck = { version = "1", optional = true }
+egui_software_backend = { path = "vendor/egui_software_backend", optional = true }
+eframe = { optional = true, version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "clipboard", "wayland", "x11"] }
 rfd = "0.18"
 tokio = { version = "1.54", features = ["rt-multi-thread", "time", "net", "macros", "io-util", "sync"] }
 hyper = { version = "1.13", features = ["client", "http1", "http2"] }

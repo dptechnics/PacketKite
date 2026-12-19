@@ -10,6 +10,12 @@ Only an explicit choice saves the preference. The file is `%APPDATA%\PacketKite\
 
 ## Build and launch
 
+The M1a experiment keeps OpenGL as the default. To build the software-only
+client, run `cargo build --release --locked --no-default-features --features software`.
+Each build writes the same executable path. Copy it before switching features.
+See the [software renderer evaluation](measurements/SOFTWARE_RENDERER.md) for
+the release comparisons, limitations and test commands.
+
 Use stable Rust with rustfmt and Clippy. The tested Windows GNU setup uses x64 MinGW GCC, CMake 3.30 and Ninja. The aws-lc-rs provider needs native build tools. Linux needs a working X11 or Wayland desktop with OpenGL and an XDG file portal. macOS needs Xcode command line tools. Linux and macOS builds remain unverified.
 
 This Windows workspace has an ignored local toolchain. In a new PowerShell session in this directory, the following changes affect only the current shell.

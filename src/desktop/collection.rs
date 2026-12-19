@@ -1,5 +1,5 @@
 use super::{Job, editor::editor, style::*};
-use eframe::egui::*;
+use egui::*;
 use packetkite::{
     document::{Document, Edits, Item},
     request::Plan,

@@ -1,5 +1,5 @@
 use super::style::*;
-use eframe::egui::{self, *};
+use egui::*;
 use packetkite::{
     document::Entry,
     request::{Draft, Header},

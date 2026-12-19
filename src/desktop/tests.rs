@@ -41,6 +41,28 @@ fn click(ctx: &Context, app: &mut Desktop, pos: Pos2) {
     }
 }
 #[tokio::test]
+async fn ime_commit_replaces_preedit_in_focused_url() {
+    let ctx = Context::default();
+    style::setup(&ctx);
+    let mut app = Desktop::default();
+    draw(&ctx, &mut app, vec![]);
+    draw(
+        &ctx,
+        &mut app,
+        vec![Event::Ime(ImeEvent::Preedit {
+            text: "e".into(),
+            active_range_chars: None,
+        })],
+    );
+    draw(
+        &ctx,
+        &mut app,
+        vec![Event::Ime(ImeEvent::Commit("é".into()))],
+    );
+    assert_eq!(app.draft.url, "é");
+}
+
+#[tokio::test]
 async fn immediate_paste_copy_tab_and_blank_row() {
     let ctx = Context::default();
     style::setup(&ctx);

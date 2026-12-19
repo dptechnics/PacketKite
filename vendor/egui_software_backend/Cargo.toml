@@ -1,0 +1,21 @@
+[package]
+name = "egui_software_backend"
+version = "0.0.3"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/DGriffin91/egui_software_backend"
+
+[workspace]
+
+[dependencies]
+egui = { version = "=0.38.1", default-features = false }
+constify = "0.0.1"
+strength_reduce = "0.2.4"
+
+[features]
+default = ["std"]
+std = []
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("winit", "log", "rayon", "test_render", "raster_stats"))'] }

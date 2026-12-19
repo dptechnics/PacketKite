@@ -1,6 +1,6 @@
 //! The egui context owns the preference for all viewports. Only explicit choices write to disk.
 use super::{Job, style::colors};
-use eframe::egui::*;
+use egui::*;
 use std::{
     env,
     fs::{self, File},

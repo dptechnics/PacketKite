@@ -1,5 +1,5 @@
 //! Shared logical sizes and theme colors. Native scale is applied by egui.
-use eframe::egui::{self, *};
+use egui::*;
 pub const PAD: i8 = 16;
 pub const GAP: f32 = 8.;
 pub const HEIGHT: f32 = 38.;

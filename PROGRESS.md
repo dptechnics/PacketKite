@@ -1,9 +1,10 @@
 # PacketKite handoff
 
-Follow DESIGN.md §7. Current assignment stops at M1 for review.
+Follow DESIGN.md §7. The separately authorized M1a experiment stops for architectural review before M1b.
 
 - [x] M0 Native shell and TLS path, Windows review build
 - [x] M1 Postman file test, Windows review build
+- [x] M1a Software renderer evaluation on the experimental branch
 - [ ] M1b Sidebar and windows
 - [ ] M2 Everyday HTTP
   - [ ] M2a Organization
@@ -45,3 +46,9 @@ The release-mode isolated egui test clicked the menu and wrote all three prefere
 The workspace had no Git commits for a source comparison. Stable Rust 1.100.1 passed formatting, locked all-target Clippy with warnings denied, all 16 locked tests and the locked release build offline. The Windows executable matched the full SHA-256 above. With temporary AppData it reported System → Light and responded after five seconds. One sample measured 126.98 MiB total working set and 151.25 MiB private committed memory. Neither measures private working set.
 
 The README loopback example returned 200, 404 and 104,857,600 bytes on /large to curl. A two-second client timeout interrupted /delay before headers. Automated tests covered application cancellation, bounded preview, fixture preservation, conflicts and retry. The full manual desktop checklist, physical DPI changes, native clipboard, Linux and macOS remain unverified. M1 remains the review boundary.
+
+### M1a architectural review · 19 December 2026
+
+On experiment/software-renderer from 127b82a, the complete shared M1 editor runs through default eframe/glow or optional software rendering. [Report, screenshots, release hashes and raw evidence](measurements/SOFTWARE_RENDERER.md). Windows 1280 × 800 production median private working set was 9.17 MiB software and 57.34 MiB glow. Software warm review focus was 16.23 / 20.93 ms median / p95. Software reached 37.20 MiB at 4K and 36.02 MiB with five review windows.
+
+Formatting, four Clippy configurations, locked release builds and 17 glow / 18 software tests passed. Both builds handled native picker cancellation via a synthetic shortcut, theme reloads and loopback transfers. No clipboard access. Native clipboard and IME, accessibility, physical scaling, power, Linux and macOS remain open. Both builds showed missing Japanese glyphs. Retain glow by default pending review. No M1b work, merge or publication.

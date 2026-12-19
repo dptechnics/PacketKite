@@ -20,7 +20,11 @@ target/
 !/measurements/after/
 !/measurements/screenshots/
 !/measurements/renderer-data/
+!/measurements/software/
 /measurements/*/*
+!/measurements/software/*.csv
+!/measurements/software/*-gl.png
+!/measurements/software/*-sw.png
 !/measurements/before/build.txt
 !/measurements/before/launch.csv
 !/measurements/before/memory.txt

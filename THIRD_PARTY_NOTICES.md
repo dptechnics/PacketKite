@@ -1,4 +1,4 @@
-# PacketKite M0 and M1 third-party notices
+# PacketKite M0 through M1a third-party notices
 
 PacketKite is licensed under [GPL-3.0-only](LICENSE). The following direct
 dependencies retain their upstream licenses. Versions come from [Cargo.lock](Cargo.lock).
@@ -6,6 +6,12 @@ Each link opens the corresponding crate's published source and license informati
 
 | Dependency | Declared license options |
 |---|---|
+| [bytemuck 1.25.2](https://docs.rs/crate/bytemuck/1.25.2/source/) (software) | Zlib OR Apache-2.0 OR MIT |
+| [egui 0.38.1](https://docs.rs/crate/egui/0.38.1/source/) | MIT OR Apache-2.0 |
+| [egui-winit 0.38.1](https://docs.rs/crate/egui-winit/0.38.1/source/) (software) | MIT OR Apache-2.0 |
+| [egui_software_backend 0.0.3, modified](vendor/egui_software_backend/README.md) (software) | [MIT](vendor/egui_software_backend/LICENSE-MIT) OR [Apache-2.0](vendor/egui_software_backend/LICENSE-APACHE) |
+| [softbuffer 0.4.8](https://docs.rs/crate/softbuffer/0.4.8/source/) (software) | MIT OR Apache-2.0 |
+| [winit 0.30.13](https://docs.rs/crate/winit/0.30.13/source/) (software) | Apache-2.0 |
 | [eframe 0.38.1](https://docs.rs/crate/eframe/0.38.1/source/) | MIT OR Apache-2.0 |
 | [http-body-util 0.1.5](https://docs.rs/crate/http-body-util/0.1.5/source/) | MIT |
 | [hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/) | MIT |
@@ -21,7 +27,8 @@ Each link opens the corresponding crate's published source and license informati
 | [tokio-rustls 0.26.6](https://docs.rs/crate/tokio-rustls/0.26.6/source/) | MIT OR Apache-2.0 |
 | [webpki-roots 1.0.12](https://docs.rs/crate/webpki-roots/1.0.12/source/) | CDLA-Permissive-2.0 |
 
-The Windows UI reads Segoe UI from the operating system. No copy of that
+The adapted rasterizer also uses constify 0.0.1 and strength_reduce 0.2.4,
+each MIT OR Apache-2.0. The Windows UI reads Segoe UI from the operating system. No copy of that
 font is included in this repository. Before distribution, collect full license
 texts and notices for the shipped dependency tree, including embedded fonts
 and native libraries, as described in [ARCHITECTURE.md](ARCHITECTURE.md).

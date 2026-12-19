@@ -1,5 +1,5 @@
 use super::{Desktop, style::*};
-use eframe::egui::*;
+use egui::*;
 
 impl Desktop {
     pub(super) fn result(&mut self, ui: &mut Ui) {
