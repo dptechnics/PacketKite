@@ -1,9 +1,16 @@
 # PacketKite M0 and M1
 
-## M1a renderer experiment
+## M1a renderer decision
+
+The approved development default is software on Windows. Cargo features are
+portable, so this is also the starting configuration elsewhere. Use only
+`--no-default-features --features glow` for the OpenGL fallback. The Windows
+working set, startup and active CPU results justify the change. Linux and
+macOS, accessibility, native IME and clipboard, physical DPI changes, battery
+use, glyph coverage and SIMD review remain open.
 
 `src/main.rs` constructs one shared application type and delegates the native
-loop to eframe (default glow) or `src/software.rs` (software). Both feed the
+loop to eframe (optional glow) or `src/software.rs` (software). Both feed the
 same egui editor, appearance, collection, transport and response code. The
 software host uses winit and egui-winit for events and platform output. Each
 window owns its state, context, texture mirror and softbuffer surface. Tokio

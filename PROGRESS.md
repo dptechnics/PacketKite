@@ -1,6 +1,6 @@
 # PacketKite handoff
 
-Follow DESIGN.md §7. The separately authorized M1a experiment stops for architectural review before M1b.
+Follow DESIGN.md §7. M1a approved. Current assignment stops after M1b.
 
 - [x] M0 Native shell and TLS path, Windows review build
 - [x] M1 Postman file test, Windows review build
@@ -52,3 +52,7 @@ The README loopback example returned 200, 404 and 104,857,600 bytes on /large to
 On experiment/software-renderer from 127b82a, the complete shared M1 editor runs through default eframe/glow or optional software rendering. [Report, screenshots, release hashes and raw evidence](measurements/SOFTWARE_RENDERER.md). Windows 1280 × 800 production median private working set was 9.17 MiB software and 57.34 MiB glow. Software warm review focus was 16.23 / 20.93 ms median / p95. Software reached 37.20 MiB at 4K and 36.02 MiB with five review windows.
 
 Formatting, four Clippy configurations, locked release builds and 17 glow / 18 software tests passed. Both builds handled native picker cancellation via a synthetic shortcut, theme reloads and loopback transfers. No clipboard access. Native clipboard and IME, accessibility, physical scaling, power, Linux and macOS remain open. Both builds showed missing Japanese glyphs. Retain glow by default pending review. No M1b work, merge or publication.
+
+### M1a approved
+
+Fast-forwarded master to ddd9432 and adopted software by default. Both locked release builds and test suites passed (18 software and 17 glow). OpenGL remains available via --no-default-features --features glow pending native platform, accessibility, input, scaling, font and energy checks described in ARCHITECTURE.md.

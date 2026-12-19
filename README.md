@@ -10,8 +10,8 @@ Only an explicit choice saves the preference. The file is `%APPDATA%\PacketKite\
 
 ## Build and launch
 
-The M1a experiment keeps OpenGL as the default. To build the software-only
-client, run `cargo build --release --locked --no-default-features --features software`.
+Software rendering is the development default. For the OpenGL fallback
+run `cargo build --release --locked --no-default-features --features glow`.
 Each build writes the same executable path. Copy it before switching features.
 See the [software renderer evaluation](measurements/SOFTWARE_RENDERER.md) for
 the release comparisons, limitations and test commands.

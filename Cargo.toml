@@ -10,7 +10,7 @@ autoexamples = false
 name = "loopback"
 
 [features]
-default = ["glow"]
+default = ["software"]
 glow = ["dep:eframe"]
 software = ["dep:egui-winit", "dep:winit", "dep:softbuffer", "dep:egui_software_backend", "dep:bytemuck"]
 review = ["dep:png"]
