@@ -19,8 +19,12 @@ pub fn size() -> [f32; 2] {
         [1280. * s, 800. * s]
     }
 }
-fn write_png(image: &egui::ColorImage) -> Result<(), Box<dyn std::error::Error>> {
-    let file = std::fs::File::create(".local/capture.png")?;
+fn write_png(second: bool, image: &egui::ColorImage) -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::fs::File::create(if second {
+        ".local/pair-second.png"
+    } else {
+        ".local/capture.png"
+    })?;
     let mut encoder = png::Encoder::new(file, image.width() as u32, image.height() as u32);
     encoder.set_color(png::ColorType::Rgba);
     let mut writer = encoder.write_header()?;
@@ -35,13 +39,26 @@ fn fixture(app: &mut Desktop, ctx: &egui::Context, mode: &str) -> tempfile::Temp
     let path = dir.path().join("devices.json");
     let source = include_str!("../../fixtures/postman/roundtrip.json").replace("18080", &port);
     std::fs::write(&path, &source).unwrap();
+    let path = path.canonicalize().unwrap();
     let mut file = Collection::new(Document::open(&path).unwrap());
-    file.select(Some(0));
+    file.select(0);
     file.edits.get_mut(&0).unwrap().headers[0].value = "walter-02".into();
     if mode == "conflict" {
         std::fs::write(&path, "external").unwrap();
     }
-    app.file = Some(file);
+    let shared = app.shared.clone();
+    let mut s = shared.lock().unwrap();
+    let entry =
+        packetkite::catalog::inspect(&path).unwrap_or_else(|_| packetkite::catalog::Reference {
+            path: path.clone(),
+            name: file.doc.name.clone(),
+            openapi: false,
+            missing: false,
+        });
+    s.global.push(entry);
+    app.expanded.insert(path.clone());
+    s.docs.insert(path.clone(), file);
+    app.select(&path, 0, &mut s, ctx);
     std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         let mut buf = [0; 4096];
@@ -55,18 +72,19 @@ fn fixture(app: &mut Desktop, ctx: &egui::Context, mode: &str) -> tempfile::Temp
         )
         .unwrap();
     });
-    app.dispatch(ctx);
+    app.tabs[app.current].dispatch(ctx, Some((s.docs.get_mut(&path).unwrap(), 0)));
     dir
 }
 
 use std::time::{Duration, Instant};
 pub struct Probe {
-    app: Desktop,
+    pub(crate) app: Desktop,
     _temp: Option<tempfile::TempDir>,
     start: Instant,
     mode: String,
     first: Option<u128>,
     reported: bool,
+    second: bool,
     exercise: super::exercise::Exercise,
     #[cfg(not(feature = "software"))]
     children: Vec<std::sync::Arc<std::sync::Mutex<Desktop>>>,
@@ -75,11 +93,21 @@ impl Probe {
     pub fn new(mut app: Desktop, start: Instant, ctx: &egui::Context) -> Self {
         let mode = std::env::var("KITE_PROBE").unwrap_or_default();
         let mut temp = None;
+        let mut second = false;
+        if matches!(
+            mode.as_str(),
+            "global" | "tabs" | "local" | "close" | "pair" | "missing"
+        ) {
+            ctx.set_theme(egui::Theme::Light);
+            let (dir, first) = workspace(&mut app, ctx, &mode);
+            temp = dir;
+            second = !first;
+        }
         if mode == "tree" {
             temp = Some(super::exercise::tree(&mut app));
         }
         if mode == "selection" {
-            app.draft.url = "http://127.0.0.1/Δ/Été/東京".into();
+            app.tabs[0].draft.url = "http://127.0.0.1/Δ/Été/東京".into();
         }
         if matches!(mode.as_str(), "launch" | "populated" | "conflict") {
             ctx.set_pixels_per_point(scale());
@@ -99,6 +127,7 @@ impl Probe {
             mode,
             first: None,
             reported: false,
+            second,
             exercise: Default::default(),
             #[cfg(not(feature = "software"))]
             children: Vec::new(),
@@ -178,7 +207,9 @@ impl Probe {
             if self.app.opening.is_some() {
                 self.reported = true;
             } else if self.reported {
-                assert!(self.app.file.is_none() && self.app.message.is_none());
+                assert!(
+                    self.app.shared.lock().unwrap().docs.is_empty() && self.app.message.is_none()
+                );
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -194,18 +225,35 @@ impl Probe {
         }
         if matches!(
             self.mode.as_str(),
-            "launch" | "populated" | "conflict" | "selection"
+            "launch"
+                | "populated"
+                | "conflict"
+                | "selection"
+                | "global"
+                | "tabs"
+                | "local"
+                | "close"
+                | "pair"
+                | "missing"
         ) {
             if self.reported {
                 self.app.closing = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if self.start.elapsed().as_millis() > 950
-                && self.app.active.is_none()
-                && !self.app.file.as_ref().is_some_and(Collection::saving)
+                && self.app.tabs[self.app.current].active.is_none()
+                && !self
+                    .app
+                    .shared
+                    .lock()
+                    .unwrap()
+                    .docs
+                    .values()
+                    .any(Collection::saving)
             {
                 self.reported = true;
-                ctx.request_screenshot(|img| {
-                    write_png(&img).unwrap();
+                let second = self.second;
+                ctx.request_screenshot(move |img| {
+                    write_png(second, &img).unwrap();
                 });
             }
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -245,4 +293,83 @@ impl Probe {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+}
+
+// Captures are opt-in and use only disposable source files. A pair shares one Store.
+fn workspace(
+    app: &mut Desktop,
+    ctx: &egui::Context,
+    mode: &str,
+) -> (Option<tempfile::TempDir>, bool) {
+    use packetkite::catalog;
+    let shared = app.shared.clone();
+    let mut store = shared.lock().unwrap();
+    let first = store.global.is_empty();
+    let mut temp = None;
+    if first {
+        let dir = tempfile::Builder::new()
+            .prefix("PacketKite-Lab-")
+            .tempdir()
+            .unwrap();
+        let source: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/postman/roundtrip.json")).unwrap();
+        let mut doc = source.clone();
+        let item = &mut doc["item"][0]["item"][0]["item"];
+        item[1]["name"] = "Device health".into();
+        item[1].as_object_mut().unwrap().remove("event");
+        let req = |name: &str, path: &str| serde_json::json!({"name":name,"request":{"method":"GET","url":format!("http://127.0.0.1:18080/{path}")}});
+        doc["item"][0]["item"].as_array_mut().unwrap().push(serde_json::json!({"name":"Telemetry","item":[req("Latest readings","latest"),req("Sensor history","history")]}));
+        doc["item"].as_array_mut().unwrap().push(serde_json::json!({"name":"Gateway","item":[req("List gateways","gateways"),req("Gateway status","status")]}));
+        for (name, file) in [
+            ("BlueCherry", "bluecherry"),
+            ("Walter", "walter"),
+            ("Gateway tools", "gateway"),
+        ] {
+            doc["info"]["name"] = name.into();
+            let path = dir.path().join(format!("{file}.json"));
+            std::fs::write(&path, doc.to_string()).unwrap();
+            let entry = catalog::inspect(&path).unwrap();
+            if file == "bluecherry" {
+                let file = Collection::new(Document::open(&entry.path).unwrap());
+                store.docs.insert(entry.path.clone(), file);
+            }
+            store.global.push(entry);
+        }
+        std::fs::write(
+            dir.path().join("devices.yml"),
+            include_str!("../../fixtures/openapi/clean.yaml"),
+        )
+        .unwrap();
+        if mode == "local" {
+            app.local = catalog::scan(dir.path()).unwrap();
+            app.local_active = true;
+            app.directory = Some(dir.path().to_owned());
+        }
+        if mode == "missing" {
+            let entry = &mut store.global[1];
+            entry.missing = true;
+            entry.path = "D:/Projects/Walter/walter.json".into();
+        }
+        temp = Some(dir);
+    }
+    let path = store.global[0].path.clone();
+    app.expanded.insert(path.clone());
+    if matches!(mode, "tabs" | "close" | "pair") {
+        app.select(&path, 2, &mut store, ctx);
+        if first {
+            app.select(&path, 4, &mut store, ctx);
+        }
+    }
+    app.select(&path, 0, &mut store, ctx);
+    if mode == "pair" || mode == "close" {
+        let f = store.docs.get_mut(&path).unwrap();
+        f.edits.get_mut(&0).unwrap().headers[0].value = "walter-02".into();
+        if mode == "close" {
+            f.edits.get_mut(&2).unwrap().url.push_str("?limit=10");
+            app.request_close(app.current, &mut store, ctx);
+        } else if first {
+            app.launch = Some(super::Command::New);
+        }
+    }
+    (temp, first)
 }

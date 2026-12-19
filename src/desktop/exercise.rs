@@ -26,12 +26,19 @@ pub(super) fn tree(app: &mut Desktop) -> tempfile::TempDir {
     });
     doc["item"] = serde_json::Value::Array(items.collect());
     std::fs::write(&path, doc.to_string()).unwrap();
-    app.file = Some(Collection::new(Document::open(&path).unwrap()));
+    let entry = packetkite::catalog::inspect(&path).unwrap();
+    app.expanded.insert(entry.path.clone());
+    let mut s = app.shared.lock().unwrap();
+    s.docs.insert(
+        entry.path.clone(),
+        Collection::new(Document::open(&entry.path).unwrap()),
+    );
+    s.global.push(entry);
     dir
 }
 fn receive(app: &mut Desktop, ctx: &Context) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    app.draft.url = format!("http://{}/large", listener.local_addr().unwrap());
+    app.tabs[0].draft.url = format!("http://{}/large", listener.local_addr().unwrap());
     std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         let _ = socket.read(&mut [0; 4096]).unwrap();
@@ -46,7 +53,7 @@ fn receive(app: &mut Desktop, ctx: &Context) {
             socket.write_all(&block).unwrap();
         }
     });
-    app.dispatch(ctx);
+    app.tabs[0].dispatch(ctx, None);
 }
 impl Exercise {
     pub(super) fn input(&mut self, mode: &str, input: &mut RawInput) {
@@ -108,7 +115,7 @@ impl Exercise {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(egui::vec2(1280. - d, 800. - d)));
         }
         let done = if mode == "receive" {
-            app.reply.is_some()
+            app.tabs[0].reply.is_some()
         } else {
             us >= if mode == "tree" {
                 60_000_000
@@ -118,11 +125,11 @@ impl Exercise {
         };
         if done || us > 65_000_000 {
             if matches!(mode, "body" | "receive") {
-                let r = app.reply.as_ref().unwrap().as_ref().unwrap();
+                let r = app.tabs[0].reply.as_ref().unwrap().as_ref().unwrap();
                 assert_eq!((r.bytes, r.preview.len()), (104857600, 524288));
             }
             if mode == "typing" {
-                assert!(app.draft.url.len() > 100);
+                assert!(app.tabs[0].draft.url.len() > 100);
             }
             let path = format!(".local/m1a/{}.json", std::process::id());
             std::fs::write(path, serde_json::to_vec(&self.ticks).unwrap()).unwrap();

@@ -5,7 +5,7 @@ Follow DESIGN.md §7. M1a approved. Current assignment stops after M1b.
 - [x] M0 Native shell and TLS path, Windows review build
 - [x] M1 Postman file test, Windows review build
 - [x] M1a Software renderer evaluation on the experimental branch
-- [ ] M1b Sidebar and windows
+- [x] M1b Sidebar and windows · Windows review branch
 - [ ] M2 Everyday HTTP
   - [ ] M2a Organization
   - [ ] M2b Session and layout
@@ -16,6 +16,34 @@ Follow DESIGN.md §7. M1a approved. Current assignment stops after M1b.
 - [ ] M3 WebSockets
 - [ ] M4 OpenAPI
 - [ ] M5 Distribution and updates
+
+## M1b Windows review · 19 December 2026
+
+Local branch `feature/m1b-workspace` starts at the approved software default
+`7c920f4`. Global paths persist in manual order. Local membership is per window.
+The kite launcher routes directories and individual files into one session.
+Native windows share documents and appearance. Request tabs own independent
+transport and response state. Modified close, discard and collection save
+work across views. OpenAPI is discovery only. No M2 work or DESIGN.md changes.
+
+- Locked release builds and tests passed on software (28) and glow (27).
+  Formatting and Clippy with warnings denied passed, including review feature
+  Clippy checks for each renderer. A Windows access error reproduced during
+  settings replacement. Added bounded worker retries, then reran both suites.
+- Five cold concurrent launches elected one owner. Relative Unicode reopen
+  restored a minimized window. Invalid arguments failed without disrupting
+  the owner. Created five native windows, closed four, checked the saved index
+  and observed clean exit. Glow received a single-window launch smoke check.
+- [Evidence, raw samples, test boundaries and eight images](measurements/WORKSPACE.md).
+  Empty private working set medians at one, three and five windows were
+  9.42, 19.22 and 28.86 MiB. Five windows with the same 2 MiB file used
+  34.18 MiB versus 53.01 MiB with distinct files. Median instrumented URL
+  focus was 16.29 ms. The response cache now enforces the shared 8 MiB cap.
+- Remaining validation includes interactive foreground behavior, native
+  picker and clipboard, platform accessibility and scaling, glow multi-window
+  parity, macOS and Linux. Repeat the delayed-save, shared edit, directory
+  reactivation and discard tests with POST bodies, WebSockets and folder
+  changes as those features land. The proposed Save As action is outstanding.
 
 ## Review checkpoint · 18 December 2026
 

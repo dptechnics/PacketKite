@@ -3,7 +3,7 @@ use super::{Job, style::colors};
 use egui::*;
 use std::{
     env,
-    fs::{self, File},
+    fs::File,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -16,7 +16,7 @@ const CHOICES: [(ThemePreference, &str); 3] = [
     (ThemePreference::Dark, "Dark"),
 ];
 
-fn config_path() -> io::Result<PathBuf> {
+pub(crate) fn config_path() -> io::Result<PathBuf> {
     #[cfg(target_os = "windows")]
     let base = env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
@@ -48,15 +48,7 @@ fn read(path: &Path) -> io::Result<ThemePreference> {
 }
 
 fn write(path: &Path, label: &str) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::other("Missing settings directory"))?;
-    fs::create_dir_all(dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    writeln!(temp, "{label}")?;
-    temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    Ok(())
+    packetkite::catalog::write_settings(path, format!("{label}\n").as_bytes())
 }
 
 #[derive(Default)]
@@ -264,7 +256,7 @@ mod tests {
             write(&path, label).unwrap();
             assert_eq!(read(&path).unwrap(), mode);
         }
-        fs::write(&path, "bogus").unwrap();
+        std::fs::write(&path, "bogus").unwrap();
         assert!(read(&path).is_err());
     }
 }

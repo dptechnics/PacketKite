@@ -1,31 +1,75 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 mod desktop;
+#[cfg(all(feature = "glow", not(feature = "software")))]
+mod glow;
+mod launch;
 #[cfg(feature = "software")]
 mod software;
 #[cfg(not(any(feature = "glow", feature = "software")))]
 compile_error!("Enable glow or software");
 
+use launch::{Command, Ticket};
+use std::sync::{Arc, Mutex};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type Theme = tokio::sync::oneshot::Receiver<std::io::Result<egui::ThemePreference>>;
-
+#[derive(Default)]
+struct Inbox {
+    commands: Vec<Ticket>,
+    notify: Option<Box<dyn Fn() + Send>>,
+}
+type Bus = Arc<Mutex<Inbox>>;
+struct Session {
+    shared: desktop::Shared,
+    theme: Option<Theme>,
+    #[cfg_attr(not(feature = "review"), allow(dead_code))]
+    start: std::time::Instant,
+    inbox: Bus,
+    viewport: egui::ViewportBuilder,
+}
+impl Session {
+    fn connect(&self, notify: impl Fn() + Send + 'static) {
+        if let Ok(mut inbox) = self.inbox.lock() {
+            notify();
+            inbox.notify = Some(Box::new(notify));
+        }
+    }
+    fn commands(&self) -> Vec<Ticket> {
+        self.inbox
+            .lock()
+            .map(|mut i| std::mem::take(&mut i.commands))
+            .unwrap_or_default()
+    }
+    fn app(&mut self, ctx: &egui::Context, cmd: Command) -> App {
+        desktop::style::setup(ctx);
+        if let Some(theme) = self.theme.take()
+            && let Ok(mut store) = self.shared.lock()
+        {
+            store.init(ctx, theme);
+        }
+        let mut inner = desktop::Desktop::new(self.shared.clone());
+        inner.open(cmd, ctx);
+        #[cfg(feature = "review")]
+        let inner = desktop::review::Probe::new(inner, self.start, ctx);
+        App { inner }
+    }
+}
 struct App {
     #[cfg(feature = "review")]
     inner: desktop::review::Probe,
     #[cfg(not(feature = "review"))]
     inner: desktop::Desktop,
 }
-
 impl App {
-    fn new(ctx: &egui::Context, theme: Option<Theme>, _start: std::time::Instant) -> Self {
-        desktop::style::setup(ctx);
-        let mut inner = desktop::Desktop::default();
-        if let Some(theme) = theme {
-            inner.appearance.attach(ctx, theme);
-        }
+    fn window(&mut self) -> &mut desktop::Desktop {
         #[cfg(feature = "review")]
-        let inner = desktop::review::Probe::new(inner, _start, ctx);
-        Self { inner }
+        {
+            &mut self.inner.app
+        }
+        #[cfg(not(feature = "review"))]
+        {
+            &mut self.inner
+        }
     }
     fn input(&mut self, _input: &mut egui::RawInput) {
         #[cfg(feature = "review")]
@@ -35,24 +79,46 @@ impl App {
         self.inner.draw(ui)
     }
 }
-
-#[cfg(all(feature = "glow", not(feature = "software")))]
-impl eframe::App for App {
-    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
-        self.input(input)
-    }
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
-        self.draw(ui)
+fn acknowledge(msg: &str) {
+    if std::env::var_os("PACKETKITE_LAUNCH").is_some() {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "{msg}");
     }
 }
-
 fn main() -> Result<()> {
+    let result = run();
+    if let Err(e) = &result {
+        acknowledge(&e.to_string());
+    }
+    result
+}
+fn run() -> Result<()> {
     let start = std::time::Instant::now();
+    let command = Command::parse()?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     let _guard = runtime.enter();
+    let inbox = Bus::default();
+    let queue = inbox.clone();
+    let _leader = if !cfg!(feature = "review") || std::env::var_os("KITE_PROBE").is_none() {
+        let Some(leader) = launch::join(&launch::directory()?, &command, move |ticket| {
+            if let Ok(mut inbox) = queue.lock() {
+                inbox.commands.push(ticket);
+                if let Some(f) = &inbox.notify {
+                    f();
+                }
+            }
+        })?
+        else {
+            acknowledge("ready");
+            return Ok(());
+        };
+        Some(leader)
+    } else {
+        None
+    };
     let theme = (!cfg!(feature = "review")).then(desktop::appearance::Appearance::preload);
     #[cfg(feature = "review")]
     let size = desktop::review::size();
@@ -65,16 +131,16 @@ fn main() -> Result<()> {
         .with_icon(desktop::style::icon())
         .with_inner_size(size)
         .with_min_inner_size([820., 520.]);
+    let session = Session {
+        shared: Default::default(),
+        theme,
+        start,
+        inbox,
+        viewport,
+    };
     #[cfg(feature = "software")]
-    software::run(viewport, theme, start)?;
+    software::run(session, command)?;
     #[cfg(all(feature = "glow", not(feature = "software")))]
-    eframe::run_native(
-        "PacketKite",
-        eframe::NativeOptions {
-            viewport,
-            ..Default::default()
-        },
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, theme, start)))),
-    )?;
+    glow::run(session, command)?;
     Ok(())
 }

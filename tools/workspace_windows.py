@@ -1,0 +1,246 @@
+"""Run from the repository root after a software release build. Add --measure to record memory."""
+import ctypes as c, subprocess as sp, os, time, sys, csv, uuid
+from pathlib import Path
+from ctypes import wintypes as t
+u = c.windll.user32
+u.SetProcessDPIAware()
+k = c.windll.kernel32
+u.CreateDesktopW.restype = t.HANDLE
+name = 'kite' + uuid.uuid4().hex
+desk = u.CreateDesktopW(name, None, None, 0, 511, None)
+if not desk:
+    raise OSError(c.WinError())
+import tempfile
+if c.sizeof(t.HANDLE) != 8:
+    raise RuntimeError('Requires 64-bit Windows Python')
+root = Path('target/release').resolve()
+session = tempfile.TemporaryDirectory()
+private = Path(session.name)
+profile_dir = private
+out = Path('.local/workspace')
+out.mkdir(parents=True, exist_ok=True)
+
+def launch(n, **opts):
+    return Process(n, opts)
+
+class Process:
+
+    def __init__(self, n, opts):
+        args = opts.pop('args', [])
+        profile = str(profile_dir)
+        os.environ.update(APPDATA=profile, LOCALAPPDATA=profile, **opts)
+        # Win64 STARTUPINFOW, with lpDesktop at byte 16. No input to the interactive desktop.
+        info = (c.c_ulonglong * 13)()
+        info[0] = 104
+        desktop = c.create_unicode_buffer(name)
+        info[2] = c.addressof(desktop)
+        pi = (c.c_ulonglong * 3)()
+        if not k.CreateProcessW(str(root / (n + '.exe')), c.create_unicode_buffer(sp.list2cmdline([n] + args)), None, None, False, 0x08000000, None, str(private), info, pi):
+            raise OSError(c.WinError())
+        self.pid = pi[2] & 4294967295
+        self._handle = pi[0]
+        k.CloseHandle(t.HANDLE(pi[1]))
+
+    def __del__(self):
+        if hasattr(self, '_handle'):
+            k.CloseHandle(t.HANDLE(self._handle))
+
+    def poll(self):
+        code = t.DWORD()
+        k.GetExitCodeProcess(t.HANDLE(self._handle), c.byref(code))
+        self.returncode = None if code.value == 259 else code.value
+        return self.returncode
+
+    def communicate(self, timeout=1):
+        if k.WaitForSingleObject(t.HANDLE(self._handle), int(timeout * 1000)) == 258:
+            raise sp.TimeoutExpired('test', timeout)
+        return self.poll()
+
+    def kill(self):
+        k.TerminateProcess(t.HANDLE(self._handle), 1)
+
+def windows(p):
+    handles = []
+
+    @c.WINFUNCTYPE(t.BOOL, t.HWND, t.LPARAM)
+    def cb(h, arg):
+        pid = t.DWORD()
+        u.GetWindowThreadProcessId(h, c.byref(pid))
+        if pid.value == p.pid:
+            title = c.create_unicode_buffer(128)
+            u.GetWindowTextW(h, title, 128)
+            if title.value.startswith('PacketKite'):
+                handles.append(h)
+        return True
+    u.EnumDesktopWindows(t.HANDLE(desk), cb, 0)
+    return handles
+
+def wait(p):
+    for i in range(500):
+        if p.poll() is not None:
+            raise RuntimeError(p.communicate())
+        a = windows(p)
+        if a:
+            return a[0]
+        time.sleep(0.01)
+    raise RuntimeError('No window')
+
+def mem(p):
+    # PROCESS_MEMORY_COUNTERS_EX2, including PrivateWorkingSetSize.
+    a = (c.c_ulonglong * 12)()
+    a[0] = 96
+    if not c.windll.psapi.GetProcessMemoryInfo(t.HANDLE(int(p._handle)), c.byref(a), 96):
+        raise OSError(c.WinError())
+    return (a[10], a[9], a[2])
+
+def cpu(p):
+    a = [c.c_ulonglong() for _ in range(4)]
+    k.GetProcessTimes(t.HANDLE(int(p._handle)), *(c.byref(x) for x in a))
+    return (a[2].value + a[3].value) / 10000000.0
+
+def dims(h):
+    a = t.RECT()
+    u.GetClientRect(h, c.byref(a))
+    return (a.right, a.bottom)
+
+def stop(p):
+    if p.poll() is None:
+        for h in windows(p):
+            u.PostMessageW(h, 16, 0, 0)
+    try:
+        return p.communicate(timeout=4)
+    except sp.TimeoutExpired:
+        p.kill()
+        return p.communicate()
+
+def smoke():
+    folder = private / 'Test Δ projects'
+    folder.mkdir()
+    file = folder / 'lab collection.json'
+    file.write_bytes(Path('fixtures/postman/roundtrip.json').read_bytes())
+    ps = []
+    try:
+        for i in range(5):
+            ps.append(launch('packetkite', args=[str(folder) if i % 2 else str(folder) + '/.']))
+        time.sleep(2)
+        active = [p for p in ps if p.poll() is None]
+        print('leaders', len(active), 'statuses', [p.poll() for p in ps], flush=True)
+        assert len(active) == 1 and len(windows(active[0])) == 1
+        leader = active[0]
+        h = windows(leader)[0]
+        u.ShowWindowAsync(h, 6)
+        time.sleep(0.4)
+        assert u.IsIconic(h)
+        invalid = launch("kite", args=["no such file.json"])
+        assert invalid.communicate(timeout=10) != 0
+        for args, n in [(['./Test Δ projects'], 1), (['--new-window'], 2), ([], 2), ([str(file.relative_to(private))], 2), (['.'], 3), (['--new-window'], 4), (['--new-window'], 5)]:
+            client = launch('kite', args=args)
+            rc = client.communicate(timeout=15)
+            time.sleep(0.6)
+            print(args[0][-19:] if args else 'normal', rc, len(windows(leader)), mem(leader), flush=True)
+            assert rc == 0 and len(windows(leader)) == n and (not u.IsIconic(h))
+        for win in windows(leader):
+            if win != h:
+                u.PostMessageW(win, 16, 0, 0)
+        time.sleep(1)
+        print('remaining', len(windows(leader)), flush=True)
+        assert len(windows(leader)) == 1
+    finally:
+        codes = [stop(p) for p in ps]
+        assert codes == [0] * 5
+    import json
+    index = json.loads((private / "PacketKite/global.json").read_bytes())
+    assert len(index) == 1 and Path(index[0]["path"]).samefile(file)
+
+def measure():
+    global profile_dir
+    import json
+    files = []
+    for i in range(5):
+        f = private / f'collection{i}.json'
+        doc = json.loads(Path('fixtures/postman/roundtrip.json').read_bytes())
+        doc["item"] = []
+        for group in range(50):
+            items = []
+            for j in range(group * 20, group * 20 + 20):
+                request = dict(method="GET", url=f"http://127.0.0.1:18080/{j}", description="x" * 1900)
+                items.append(dict(name=f"Request {j}", request=request))
+            doc["item"].append(dict(name=f"Folder {group}", item=items))
+        doc["info"]["name"] = f"Laboratory {i}"
+        doc["info"]["description"] = ""
+        doc["info"]["description"] = "x" * (2097152 - len(json.dumps(doc)))
+        f.write_bytes(json.dumps(doc).encode())
+        assert f.stat().st_size == 2097152
+        files.append(str(f))
+
+    def command(arg):
+        client = launch('kite', args=[arg])
+        assert client.communicate(timeout=14) == 0
+
+    def sample(label, count):
+        time.sleep(0.8)
+        assert len(windows(p)) == count
+        row = [trial, label, count, *mem(p)]
+        print(row, dims(windows(p)[0]), flush=True)
+        writer.writerow(row)
+        stream.flush()
+
+    def close():
+        for h in windows(p):
+            if h != first:
+                u.PostMessageW(h, 16, 0, 0)
+    with (out / 'memory.csv').open('w', newline='') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['trial', 'case', 'windows', 'private_ws_bytes', 'private_bytes', 'working_set_bytes'])
+        for trial in range(1, 4):
+            for mode in ('empty', 'shared', 'distinct'):
+                private_case = private / f'{mode}-{trial}'
+                private_case.mkdir()
+                profile_dir = private_case
+                p = launch('packetkite')
+                try:
+                    first = wait(p)
+                    for i in range(5):
+                        if i:
+                            command('--new-window')
+                        if mode != 'empty':
+                            command(files[i if mode == 'distinct' else 0])
+                        if i in (0, 2, 4):
+                            sample(mode, i + 1)
+
+                    close()
+                    sample(mode + '-closed', 1)
+                    if mode != 'empty':
+                        command('--new-window')
+                        u.PostMessageW(first, 16, 0, 0)
+                        sample(mode + '-unloaded', 1)
+                finally:
+                    assert stop(p) == 0
+def idle():
+    p = launch("packetkite")
+    try:
+        wait(p)
+        time.sleep(10)
+        before = mem(p)
+        start = cpu(p)
+        time.sleep(60)
+        elapsed = cpu(p) - start
+        with (out / "idle.csv").open("w", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(["private_ws_bytes", "private_bytes", "working_set_bytes", "cpu_seconds_over_60s"])
+            writer.writerow([*before, elapsed])
+    finally:
+        assert stop(p) == 0
+
+
+if __name__ == "__main__":
+    try:
+        if "--idle" in sys.argv:
+            idle()
+        else:
+            smoke()
+            if "--measure" in sys.argv:
+                measure()
+    finally:
+        session.cleanup()
+        u.CloseDesktop(t.HANDLE(desk))

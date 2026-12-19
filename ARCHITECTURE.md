@@ -1,4 +1,69 @@
-# PacketKite M0 and M1
+# PacketKite through M1b
+
+## M1b workspace
+
+The desktop event loop owns windows. Each software window has its own egui
+context, input, texture atlas and surface. The source font definitions are
+cached process-wide. Glow uses deferred native viewports. Each Desktop owns
+a directory scan, expansion state and tabs. A tab has a unique widget ID,
+selection and scrolling, script confirmation, response and cancellable
+transport job. Only temporary tabs use a private draft.
+
+Each reply reserves preview capacity as chunks arrive. The 8 MiB shared
+budget and 512 KiB per-response ceiling keep retained body previews bounded.
+Exhaustion preserves the available prefix, flags the limit and continues
+draining the exchange. Dropping the reply returns its capacity.
+
+The process store keys collections by canonical absolute path. Global and
+Local entries are references. Sidebar expansion opens a document off-thread.
+The tree stores a flat index of rows and paints the visible range. Collapsed
+subtrees are filtered before clipping. Closing the last tab and collapsing
+the last tree releases clean documents once saves drain. Context bindings
+allow immediate repaint across windows on changes. Workers receive owned
+snapshots or immutable document handles. They never hold the UI store lock.
+
+Dispatch validates a snapshot before starting transport and queuing a
+collection-wide save. Each document serializes writes, coalescing pending
+explicit snapshots. After success the saved revision advances while newer
+edits stay in the shared draft map. A conflict leaves the file untouched.
+A close prompt tracks the collection generation and other views, checks
+again before acting and waits for pending saves. A native close can be
+vetoed. Discard resets only the chosen request to its last saved draft.
+
+Global stores an ordered JSON vector of paths, names and format flags.
+Startup checks paths on a worker and merges early opens. A revision counter
+and writer lock serialize atomic index replacements. A corrupt index
+disables persistence for that run. Settings replacement retries transient
+Windows access errors for up to 160 ms on a worker. Source saves have their
+own explicit retry path. Local membership never enters the index implicitly.
+
+Serde derives cover launch messages, index and identifying fields.
+serde_yaml_ng handles OpenAPI YAML without invoking any tools. Discovery
+reads one bounded file at a time per scan and skips unneeded values without
+building request drafts. It does read source bytes, up to 32 MiB per file.
+Document parsing on expansion retains the existing M1 source and edit model.
+
+### Launch coordination
+
+The console launcher waits on a private readiness pipe from its sibling GUI.
+An election file lock protects registration. A lifetime lock identifies the
+resident process. Other invocations atomically deposit bounded commands in
+a randomized session directory, wait for an individual acknowledgement and
+exit. Only the secondary waits by polling. The resident uses notify for OS
+filesystem events and a bounded wake channel. Registration and focus occur
+on the event loop. Directory scans start asynchronously. No TCP listener or
+shell command execution is involved.
+
+Windows relies on the user's private LocalAppData permissions and session ID.
+Two small windows-sys calls obtain the current session ID and allow the
+resident to request foreground focus. These are the only unsafe exceptions
+in the application code. Unix uses a mode 0700 session directory and a key
+derived from session and display environment variables. This trusts the
+same OS user. Hard links, nonstandard ACLs, network filesystems and unusual
+Unix session environments need further validation. Crash remnants use a
+different inbox from the next owner.
+
+See [workspace measurements](measurements/WORKSPACE.md) for scope and evidence.
 
 ## M1a renderer decision
 
@@ -15,13 +80,12 @@ same egui editor, appearance, collection, transport and response code. The
 software host uses winit and egui-winit for events and platform output. Each
 window owns its state, context, texture mirror and softbuffer surface. Tokio
 completions wake the event loop by proxy. Native redraws are immediate and
-egui animation requests use a deadline. The opt-in review feature exercises
-additional empty editors without workspace or document sharing.
+egui animation requests use a deadline. The review feature exercises empty editors and populated windows sharing a store.
 
 See [M1a results](measurements/SOFTWARE_RENDERER.md) and the [vendored
 rasterizer changes](vendor/egui_software_backend/README.md).
 
-## M0 and M1 baseline
+## Historical M0 and M1 baseline
 
 DESIGN.md governs product behavior. One stable Rust package separates a desktop binary from a headless library.
 

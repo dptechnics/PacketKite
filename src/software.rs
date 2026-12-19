@@ -1,6 +1,6 @@
-//! One native surface per editor. Only the review harness creates extra editors.
-use crate::{App, Result, Theme};
-use egui::{Context, ViewportBuilder, ViewportCommand, ViewportId};
+//! One native surface per editor. Directory identity and focus are routed on the event loop.
+use crate::{App, Command, Result, Session};
+use egui::{Context, ViewportCommand, ViewportId};
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use std::{collections::HashMap, num::NonZeroU32, sync::Arc, time::Instant};
 use winit::{
@@ -10,11 +10,13 @@ use winit::{
     window::{Window, WindowId},
 };
 
-struct Wake(WindowId, Instant);
+enum Wake {
+    Paint(WindowId, Instant),
+    Launch,
+}
 struct Host {
-    viewport: ViewportBuilder,
-    theme: Option<Theme>,
-    start: Instant,
+    session: Session,
+    initial: Option<Command>,
     proxy: EventLoopProxy<Wake>,
     views: HashMap<WindowId, View>,
     error: Option<Box<dyn std::error::Error>>,
@@ -31,14 +33,40 @@ struct View {
     closing: bool,
 }
 impl Host {
-    fn open(&mut self, active: &ActiveEventLoop) -> Result<()> {
+    fn open(&mut self, active: &ActiveEventLoop, cmd: Command) -> Result<()> {
+        let target = self
+            .views
+            .values_mut()
+            .filter_map(|view| {
+                let existing = match &cmd {
+                    Command::Directory(p) => view.app.window().directory.as_ref() == Some(p),
+                    Command::Global | Command::File(_) => view.app.window().directory.is_none(),
+                    Command::New => false,
+                };
+                existing.then(|| (view.app.window().id, view))
+            })
+            .max_by_key(|(id, _)| *id);
+        if let Some((_, view)) = target {
+            if matches!(cmd, Command::File(_)) {
+                view.app.window().open(cmd, &view.ctx);
+            }
+            view.window.set_minimized(false);
+            view.window.focus_window();
+            view.window.request_redraw();
+            return Ok(());
+        }
+
         let ctx = Context::default();
-        let window = Arc::new(egui_winit::create_window(&ctx, active, &self.viewport)?);
+        let window = Arc::new(egui_winit::create_window(
+            &ctx,
+            active,
+            &self.session.viewport,
+        )?);
         let id = window.id();
         let proxy = self.proxy.clone();
         ctx.set_request_repaint_callback(move |r| {
             if let Some(at) = Instant::now().checked_add(r.delay) {
-                let _ = proxy.send_event(Wake(id, at));
+                let _ = proxy.send_event(Wake::Paint(id, at));
             }
         });
         let state = egui_winit::State::new(
@@ -51,7 +79,7 @@ impl Host {
         );
         let display = softbuffer::Context::new(window.clone())?;
         let surface = softbuffer::Surface::new(&display, window.clone())?;
-        let app = App::new(&ctx, self.theme.take(), self.start);
+        let app = self.session.app(&ctx, cmd);
         window.request_redraw();
         self.views.insert(
             id,
@@ -146,22 +174,40 @@ impl View {
 }
 impl ApplicationHandler<Wake> for Host {
     fn resumed(&mut self, active: &ActiveEventLoop) {
-        if self.views.is_empty()
-            && let Err(e) = self.open(active)
-        {
-            self.error = Some(e);
-            active.exit();
+        if let Some(cmd) = self.initial.take() {
+            match self.open(active, cmd) {
+                Ok(()) => crate::acknowledge("ready"),
+                Err(e) => {
+                    self.error = Some(e);
+                    active.exit();
+                }
+            }
         }
     }
-    fn user_event(&mut self, _: &ActiveEventLoop, Wake(id, at): Wake) {
-        if let Some(v) = self.views.get_mut(&id) {
-            v.deadline = Some(v.deadline.map_or(at, |old| old.min(at)));
+    fn user_event(&mut self, active: &ActiveEventLoop, event: Wake) {
+        match event {
+            Wake::Launch => {
+                for ticket in self.session.commands() {
+                    let result = self
+                        .open(active, ticket.command.clone())
+                        .map_err(|e| e.to_string());
+                    ticket.finish(result);
+                }
+            }
+            Wake::Paint(id, at) => {
+                if let Some(v) = self.views.get_mut(&id) {
+                    v.deadline = Some(v.deadline.map_or(at, |old| old.min(at)));
+                } else if let Some(v) = self.views.values().next() {
+                    // A shared job may complete after the initiating window closed.
+                    v.window.request_redraw();
+                }
+            }
         }
     }
     fn about_to_wait(&mut self, active: &ActiveEventLoop) {
         #[cfg(feature = "review")]
         if std::env::var("KITE_PROBE").as_deref() == Ok("multi") && !self.views.is_empty() {
-            let count = match self.start.elapsed().as_secs() / 5 {
+            let count = match self.session.start.elapsed().as_secs() / 5 {
                 0 => 1,
                 1 => 2,
                 2 => 3,
@@ -169,7 +215,7 @@ impl ApplicationHandler<Wake> for Host {
                 _ => 1,
             };
             while self.views.len() < count {
-                if let Err(e) = self.open(active) {
+                if let Err(e) = self.open(active, Command::New) {
                     self.error = Some(e);
                     active.exit();
                     return;
@@ -212,7 +258,15 @@ impl ApplicationHandler<Wake> for Host {
         match event {
             WindowEvent::CloseRequested => v.closing = true,
             WindowEvent::RedrawRequested => match v.frame(active) {
-                Ok(false) => {}
+                Ok(false) => {
+                    if let Some(cmd) = v.app.window().launch.take()
+                        && let Err(e) = self.open(active, cmd)
+                        && let Some(v) = self.views.get_mut(&id)
+                    {
+                        v.app.window().message = Some(e.to_string());
+                        v.window.request_redraw();
+                    }
+                }
                 Ok(true) => {
                     self.views.remove(&id);
                     if self.views.is_empty() {
@@ -228,12 +282,15 @@ impl ApplicationHandler<Wake> for Host {
         }
     }
 }
-pub(super) fn run(viewport: ViewportBuilder, theme: Option<Theme>, start: Instant) -> Result<()> {
+pub(super) fn run(session: Session, command: Command) -> Result<()> {
     let events = EventLoop::<Wake>::with_user_event().build()?;
+    let proxy = events.create_proxy();
+    session.connect(move || {
+        let _ = proxy.send_event(Wake::Launch);
+    });
     let mut host = Host {
-        viewport,
-        theme,
-        start,
+        session,
+        initial: Some(command),
         proxy: events.create_proxy(),
         views: HashMap::new(),
         error: None,

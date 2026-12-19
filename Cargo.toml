@@ -5,6 +5,7 @@ edition = "2024"
 license = "GPL-3.0-only"
 publish = false
 autoexamples = false
+default-run = "packetkite"
 
 [[example]]
 name = "loopback"
@@ -32,9 +33,14 @@ http-body-util = "0.1"
 rustls = "0.23.49"
 tokio-rustls = "0.26"
 webpki-roots = "1"
-serde = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tempfile = "3"
+serde_yaml_ng = "0.10.0"
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_RemoteDesktop", "Win32_UI_WindowsAndMessaging"] }
 
 [dev-dependencies]
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }

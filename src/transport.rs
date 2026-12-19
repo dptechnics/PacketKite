@@ -19,6 +19,51 @@ use tokio::{
 use tokio_rustls::TlsConnector;
 
 pub const PREVIEW: usize = 512 * 1024;
+static CACHE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8 * 1024 * 1024);
+
+/// Charge retained capacity in geometric steps. If full, keep the prefix and
+/// continue draining the wire. Permits follow the reply, including cancellation.
+#[derive(Debug, Default)]
+struct Reservation<'a>(Option<tokio::sync::SemaphorePermit<'a>>);
+impl<'a> Reservation<'a> {
+    fn append(&mut self, cache: &'a tokio::sync::Semaphore, buffer: &mut Vec<u8>, data: &[u8]) {
+        let end = buffer.len() + data.len().min(PREVIEW - buffer.len());
+        let held = self.0.as_ref().map_or(0, |p| p.num_permits());
+        if end > held {
+            let capacity = end.next_power_of_two().max(8);
+            if let Ok(extra) = cache.try_acquire_many((capacity - held) as u32) {
+                match &mut self.0 {
+                    Some(p) => p.merge(extra),
+                    None => self.0 = Some(extra),
+                }
+                buffer.reserve_exact(capacity - buffer.len());
+            } else {
+                buffer.extend_from_slice(&data[..held - buffer.len()]);
+                return;
+            }
+        }
+        buffer.extend_from_slice(&data[..end - buffer.len()]);
+    }
+}
+#[test]
+fn preview_budget_is_shared_and_released() {
+    let cache = tokio::sync::Semaphore::new(16);
+    let mut second = Reservation::default();
+    let mut b = Vec::new();
+    {
+        let mut first = Reservation::default();
+        let mut a = Vec::new();
+        first.append(&cache, &mut a, b"12345678");
+        second.append(&cache, &mut b, b"abcdefgh");
+        first.append(&cache, &mut a, b"9");
+        assert_eq!(a, b"12345678");
+        assert_eq!(cache.available_permits(), 0);
+    }
+    second.append(&cache, &mut b, b"i");
+    assert_eq!(b, b"abcdefghi");
+    drop(second);
+    assert_eq!(cache.available_permits(), 16);
+}
 
 /// Evidence from the very stream handed to Hyper. Missing values remain unknown.
 #[derive(Debug)]
@@ -40,6 +85,7 @@ pub struct Reply {
     pub elapsed: Duration,
     pub bytes: u64,
     pub preview: Vec<u8>,
+    reservation: Reservation<'static>,
     pub tls: Option<Tls>,
     pub interrupted: Option<String>,
 }
@@ -66,6 +112,7 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
         elapsed: Duration::ZERO,
         bytes: 0,
         preview: vec![],
+        reservation: Reservation::default(),
         tls,
         interrupted: None,
     };
@@ -81,10 +128,10 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
         match tokio::time::timeout_at(deadline, response.body_mut().frame()).await {
             Ok(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
+                    if reply.bytes == reply.preview.len() as u64 && reply.preview.len() < PREVIEW {
+                        reply.reservation.append(&CACHE, &mut reply.preview, data);
+                    }
                     reply.bytes += data.len() as u64;
-                    reply
-                        .preview
-                        .extend_from_slice(&data[..data.len().min(PREVIEW - reply.preview.len())]);
                 }
             }
             Ok(None) => break,

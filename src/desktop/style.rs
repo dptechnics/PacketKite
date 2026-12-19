@@ -108,26 +108,30 @@ pub fn setup(ctx: &Context) {
     {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || {
-            let Some(root) = std::env::var_os("WINDIR") else {
-                return;
-            };
-            let dir = std::path::PathBuf::from(root).join("Fonts");
-            for (file, family) in [
-                ("segoeui.ttf", FontFamily::Proportional),
-                ("seguisb.ttf", bold),
-            ] {
-                if let Ok(bytes) = std::fs::read(dir.join(file)) {
-                    fonts
-                        .font_data
-                        .insert(file.into(), FontData::from_owned(bytes).into());
-                    fonts
-                        .families
-                        .entry(family)
-                        .or_default()
-                        .insert(0, file.into());
+            static FONTS: std::sync::OnceLock<FontDefinitions> = std::sync::OnceLock::new();
+            let fonts = FONTS.get_or_init(|| {
+                let Some(root) = std::env::var_os("WINDIR") else {
+                    return fonts;
+                };
+                let dir = std::path::PathBuf::from(root).join("Fonts");
+                for (file, family) in [
+                    ("segoeui.ttf", FontFamily::Proportional),
+                    ("seguisb.ttf", bold),
+                ] {
+                    if let Ok(bytes) = std::fs::read(dir.join(file)) {
+                        fonts
+                            .font_data
+                            .insert(file.into(), FontData::from_owned(bytes).into());
+                        fonts
+                            .families
+                            .entry(family)
+                            .or_default()
+                            .insert(0, file.into());
+                    }
                 }
-            }
-            ctx.set_fonts(fonts);
+                fonts
+            });
+            ctx.set_fonts(fonts.clone());
             ctx.request_repaint();
         });
     }

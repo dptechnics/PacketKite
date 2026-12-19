@@ -17,15 +17,18 @@ Each link opens the corresponding crate's published source and license informati
 | [hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/) | MIT |
 | [hyper-util 0.1.22](https://docs.rs/crate/hyper-util/0.1.22/source/) | MIT |
 | [png 0.18.1](https://docs.rs/crate/png/0.18.1/source/) (review feature) | MIT OR Apache-2.0 |
+| [notify 8.2.2](https://docs.rs/crate/notify/8.2.2/source/) | CC0-1.0 |
 | [rcgen 0.14.12](https://docs.rs/crate/rcgen/0.14.12/source/) (tests) | MIT OR Apache-2.0 |
 | [rfd 0.18.0](https://docs.rs/crate/rfd/0.18.0/source/) | MIT |
 | [rustls 0.23.49](https://docs.rs/crate/rustls/0.23.49/source/) | Apache-2.0 OR ISC OR MIT |
 | [serde 1.0.230](https://docs.rs/crate/serde/1.0.230/source/) | MIT OR Apache-2.0 |
 | [serde_json 1.0.157](https://docs.rs/crate/serde_json/1.0.157/source/) | MIT OR Apache-2.0 |
+| [serde_yaml_ng 0.10.0](https://docs.rs/crate/serde_yaml_ng/0.10.0/source/) | MIT |
 | [tempfile 3.27.0](https://docs.rs/crate/tempfile/3.27.0/source/) | MIT OR Apache-2.0 |
 | [tokio 1.54.2](https://docs.rs/crate/tokio/1.54.2/source/) | MIT |
 | [tokio-rustls 0.26.6](https://docs.rs/crate/tokio-rustls/0.26.6/source/) | MIT OR Apache-2.0 |
 | [webpki-roots 1.0.12](https://docs.rs/crate/webpki-roots/1.0.12/source/) | CDLA-Permissive-2.0 |
+| [windows-sys 0.61.2](https://docs.rs/crate/windows-sys/0.61.2/source/) | MIT OR Apache-2.0 |
 
 The adapted rasterizer also uses constify 0.0.1 and strength_reduce 0.2.4,
 each MIT OR Apache-2.0. The Windows UI reads Segoe UI from the operating system. No copy of that

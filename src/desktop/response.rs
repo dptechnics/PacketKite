@@ -1,7 +1,7 @@
-use super::{Desktop, style::*};
+use super::{Tab, style::*};
 use egui::*;
 
-impl Desktop {
+impl Tab {
     pub(super) fn result(&mut self, ui: &mut Ui) {
         let c = colors(ui);
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.), Sense::hover());
@@ -121,7 +121,17 @@ impl Desktop {
                 self.page = 0;
             }
             if r.bytes > r.preview.len() as u64 {
-                ui.colored_label(c.muted, "Partial preview · first 512 KiB");
+                if r.preview.len() == super::transport::PREVIEW {
+                    ui.colored_label(c.muted, "Partial preview · first 512 KiB");
+                } else {
+                    ui.colored_label(
+                        c.muted,
+                        format!(
+                            "Preview cache full · first {} bytes retained",
+                            r.preview.len()
+                        ),
+                    );
+                }
             }
         });
         let bytes = if self.headers {
@@ -130,7 +140,11 @@ impl Desktop {
             &r.preview
         };
         if bytes.is_empty() {
-            ui.weak("Empty response");
+            ui.weak(if !self.headers && r.bytes > 0 {
+                "Body preview unavailable"
+            } else {
+                "Empty response"
+            });
             return;
         }
         let pages = bytes.len().div_ceil(8192);

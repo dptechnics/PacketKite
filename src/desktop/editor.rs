@@ -11,13 +11,18 @@ pub(super) fn editor(
     focus: bool,
     busy: bool,
     entry: Option<&Entry>,
-) -> (bool, bool) {
+) -> (bool, bool, bool) {
+    let mut changed = false;
     let c = colors(ui);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let save_rect = Rect::from_min_size(row.right_top() - vec2(86., 0.), vec2(86., HEIGHT));
-    let send_rect = save_rect
-        .translate(vec2(-108., 0.))
-        .with_max_x(save_rect.left() - GAP);
+    let send_rect = if entry.is_none() {
+        row.with_min_x(row.right() - 100.)
+    } else {
+        save_rect
+            .translate(vec2(-108., 0.))
+            .with_max_x(save_rect.left() - GAP)
+    };
     let group = row.with_max_x(send_rect.left() - GAP);
     let method = group.with_max_x(group.left() + 92.);
     let url = group.with_min_x(method.right());
@@ -39,7 +44,9 @@ pub(super) fn editor(
             for m in [
                 "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE",
             ] {
-                ui.selectable_value(&mut draft.method, m.to_owned(), m);
+                changed |= ui
+                    .selectable_value(&mut draft.method, m.to_owned(), m)
+                    .changed();
             }
         });
     let readonly = entry.is_some_and(|e| !e.editable_url());
@@ -57,6 +64,7 @@ pub(super) fn editor(
             .clip_text(true)
             .hint_text("Enter an HTTP or HTTPS URL"),
     );
+    changed |= response.changed();
     if focus {
         response.request_focus();
     }
@@ -98,48 +106,51 @@ pub(super) fn editor(
             StrokeKind::Outside,
         );
     }
-    let mut save_ui = ui.new_child(
-        UiBuilder::new()
-            .max_rect(save_rect)
-            .layout(Layout::centered_and_justified(Direction::TopDown)),
-    );
-    if entry.is_none() {
-        save_ui.disable();
-    }
-    let save = save_ui.add(
-        Button::new("     Save")
-            .fill(c.paper)
-            .stroke(Stroke::new(1., c.border)),
-    );
-    let icon = save_rect.left_center() + vec2(23., 0.);
-    let p = save_ui.painter();
-    let stroke = Stroke::new(1.1, c.muted);
-    p.rect_stroke(
-        Rect::from_center_size(icon, vec2(13., 13.)),
-        2.,
-        stroke,
-        StrokeKind::Inside,
-    );
-    p.rect_stroke(
-        Rect::from_center_size(icon + vec2(0., 3.5), vec2(8., 6.)),
-        1.,
-        stroke,
-        StrokeKind::Inside,
-    );
-    p.rect_stroke(
-        Rect::from_center_size(icon - vec2(0., 4.), vec2(7., 4.)),
-        1.,
-        stroke,
-        StrokeKind::Inside,
-    );
-    if save.has_focus() || save.hovered() {
-        ui.painter().rect_stroke(
-            save_rect,
-            5.,
-            Stroke::new(1.5, c.accent),
+    let save_clicked = if entry.is_some() {
+        let mut save_ui = ui.new_child(
+            UiBuilder::new()
+                .max_rect(save_rect)
+                .layout(Layout::centered_and_justified(Direction::TopDown)),
+        );
+
+        let save = save_ui.add(
+            Button::new("     Save")
+                .fill(c.paper)
+                .stroke(Stroke::new(1., c.border)),
+        );
+        let icon = save_rect.left_center() + vec2(23., 0.);
+        let p = save_ui.painter();
+        let stroke = Stroke::new(1.1, c.muted);
+        p.rect_stroke(
+            Rect::from_center_size(icon, vec2(13., 13.)),
+            2.,
+            stroke,
             StrokeKind::Inside,
         );
-    }
+        p.rect_stroke(
+            Rect::from_center_size(icon + vec2(0., 3.5), vec2(8., 6.)),
+            1.,
+            stroke,
+            StrokeKind::Inside,
+        );
+        p.rect_stroke(
+            Rect::from_center_size(icon - vec2(0., 4.), vec2(7., 4.)),
+            1.,
+            stroke,
+            StrokeKind::Inside,
+        );
+        if save.has_focus() || save.hovered() {
+            ui.painter().rect_stroke(
+                save_rect,
+                5.,
+                Stroke::new(1.5, c.accent),
+                StrokeKind::Inside,
+            );
+        }
+        save.clicked()
+    } else {
+        false
+    };
     ui.add_space(8.);
     let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
     ui.place(
@@ -162,16 +173,18 @@ pub(super) fn editor(
         .id_salt("headers")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            grid(ui, &mut draft.headers, entry.is_some(), add);
+            changed |= grid(ui, &mut draft.headers, entry.is_some(), add);
         });
     (
         send.on_hover_text(if busy { "Esc" } else { SEND_KEY })
             .clicked(),
-        save.clicked(),
+        save_clicked,
+        changed,
     )
 }
 
-fn grid(ui: &mut Ui, headers: &mut Vec<Header>, file: bool, add: bool) {
+fn grid(ui: &mut Ui, headers: &mut Vec<Header>, file: bool, add: bool) -> bool {
+    let mut changed = false;
     let c = colors(ui);
     let mut remove = None;
     let width = ui.available_width();
@@ -263,6 +276,7 @@ fn grid(ui: &mut Ui, headers: &mut Vec<Header>, file: bool, add: bool) {
                         .text_color(if h.disabled { c.muted } else { c.ink })
                         .hint_text(hint),
                 );
+                changed |= response.changed();
                 if add && index + 1 == count && rect == key {
                     response.request_focus();
                     response.scroll_to_me(None);
@@ -298,4 +312,5 @@ fn grid(ui: &mut Ui, headers: &mut Vec<Header>, file: bool, add: bool) {
     }
     ui.painter()
         .rect_stroke(table, 5., stroke, StrokeKind::Inside);
+    changed
 }

@@ -1,3 +1,5 @@
+[M1b Windows workspace measurements and images](WORKSPACE.md)
+
 # M0 and M1 Windows review · 18 December 2026
 
 [Launch](screenshots/launch-1280-light-1.png) · [Collection and response](screenshots/populated-1280-light-1.png) · [Conflict alongside HTTP 200](screenshots/conflict-1024-dark-1.25.png)

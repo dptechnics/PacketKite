@@ -41,299 +41,339 @@ impl<T> Drop for Job<T> {
     }
 }
 
+mod sidebar;
+mod store;
+mod tabs;
+#[cfg(test)]
+mod tests;
+use crate::launch::Command;
+use packetkite::catalog::{self, Reference};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+pub(crate) use store::Shared;
+use store::{Binding, Key as RequestKey, Store};
+
+fn unique() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+impl<T: Send + 'static> Job<Result<T, String>> {
+    fn blocking(ctx: &Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
+        Self::spawn(ctx, async move {
+            tokio::task::spawn_blocking(work)
+                .await
+                .map_err(|e| e.to_string())?
+        })
+    }
+}
+fn done<T>(job: &mut Option<Job<T>>) -> Option<T> {
+    let value = job.as_ref()?.result.try_recv().ok()?;
+    *job = None;
+    Some(value)
+}
+
 #[derive(Default)]
-pub struct Desktop {
+struct Tab {
+    id: u64,
+    key: Option<RequestKey>,
+    trail: String,
     draft: Draft,
-    file: Option<Collection>,
-    opening: Option<Job<Result<Option<Document>, String>>>,
-    message: Option<String>,
-    hidden: bool,
-    confirm_close: bool,
-    closing: bool,
     active: Option<Job<Result<Reply, String>>>,
     reply: Option<Result<Reply, String>>,
     headers: bool,
     page: usize,
     started: bool,
-
-    pub(crate) appearance: appearance::Appearance,
-    about: bool,
+    skip_scripts: bool,
 }
-
-impl Desktop {
-    fn dispatch(&mut self, ctx: &egui::Context) {
+impl Tab {
+    fn temporary() -> Self {
+        Self {
+            id: unique(),
+            ..Default::default()
+        }
+    }
+    fn dispatch(&mut self, ctx: &Context, mut target: Option<(&mut Collection, usize)>) {
         self.reply = None;
         self.page = 0;
         self.headers = false;
-        let plan = match self.file.as_ref().filter(|f| f.selected.is_some()) {
-            Some(f) => f.plan(),
+        let plan = match target.as_mut() {
+            Some((f, id)) => f.plan(*id, self.skip_scripts),
             None => self.draft.plan(),
         };
         match plan {
             Ok(plan) => {
                 self.active = Some(Job::spawn(ctx, transport::send(plan)));
-                if let Some(f) = &mut self.file
-                    && f.selected.is_some()
-                {
-                    f.save(ctx);
+                if let Some((f, _)) = target {
+                    f.save(ctx)
                 }
             }
             Err(e) => self.reply = Some(Err(e)),
         }
     }
+    fn editor(&mut self, ui: &mut Ui, store: &mut Store, modal: bool) {
+        let ctx = ui.ctx().clone();
+        let popup = Popup::is_any_open(&ctx) || modal;
+        let shortcut = !popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        let c = colors(ui);
+        let limit = (ui.available_height() - 170.).max(204.);
+        let panel = Panel::top(Id::unique(("editor", self.id)))
+            .frame(style::frame(c.paper, PAD, 8))
+            .default_size(if self.key.is_some() { 286. } else { 222. })
+            .size_range(200.0..=limit)
+            .resizable(true)
+            .show(ui, |ui| {
+                ui.set_min_height(ui.available_height());
+                let busy = self.active.is_some();
+                let mut file = self
+                    .key
+                    .as_ref()
+                    .and_then(|(p, i)| store.docs.get_mut(p).map(|f| (f, *i)));
+                let before = file.as_ref().map(|(f, _)| f.generation);
+                let send = if let Some((f, id)) = file.as_mut() {
+                    f.edit(ui, *id, busy, &self.trail, &mut self.skip_scripts)
+                } else {
+                    ui.label(heading("New request"));
+                    ui.add_space(4.);
+                    editor::editor(ui, &mut self.draft, !self.started, busy, None).0
+                };
+                if !self.started {
+                    ctx.request_repaint();
+                    self.started = true;
+                }
+                if busy {
+                    if send || (!popup && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+                        self.active = None;
+                        self.reply = Some(Err("Cancelled".into()));
+                    }
+                } else if send || shortcut {
+                    self.dispatch(&ctx, file.take());
+                }
+                if let Some((p, _)) = &self.key
+                    && store.docs.get(p).map(|f| f.generation) != before
+                {
+                    store.wake()
+                }
+            });
+        let grip = Rect::from_center_size(panel.response.rect.center_bottom(), vec2(34., 4.));
+        CentralPanel::default()
+            .frame(style::frame(c.paper, PAD, 2))
+            .show(ui, |ui| self.result(ui));
+        ui.painter().rect_filled(grip, 2., c.border);
+    }
 }
 
-#[cfg(test)]
-mod tests;
-
+type Picker = Job<Result<Option<Command>, String>>;
+pub(crate) struct Desktop {
+    pub(crate) id: u64,
+    shared: Shared,
+    tabs: Vec<Tab>,
+    current: usize,
+    pub(crate) directory: Option<PathBuf>,
+    local: Vec<Reference>,
+    local_active: bool,
+    expanded: HashSet<PathBuf>,
+    collapsed: HashSet<(PathBuf, usize)>,
+    scan: Option<Job<Result<Vec<Reference>, String>>>,
+    opening: Option<Picker>,
+    locating: Option<PathBuf>,
+    pub(crate) message: Option<String>,
+    hidden: bool,
+    closing: bool,
+    prompt: Option<tabs::Prompt>,
+    quit: bool,
+    about: bool,
+    pub(crate) closed: bool,
+    pub(crate) launch: Option<Command>,
+}
+impl Default for Desktop {
+    fn default() -> Self {
+        Self {
+            id: unique(),
+            shared: Shared::default(),
+            tabs: vec![Tab::temporary()],
+            current: 0,
+            directory: None,
+            local: Vec::new(),
+            local_active: false,
+            expanded: Default::default(),
+            collapsed: Default::default(),
+            scan: None,
+            opening: None,
+            locating: None,
+            message: None,
+            hidden: false,
+            closing: false,
+            prompt: None,
+            quit: false,
+            about: false,
+            closed: false,
+            launch: None,
+        }
+    }
+}
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        if let Ok(mut store) = self.shared.lock() {
+            store.views.remove(&self.id);
+            store.collect();
+            store.wake();
+        }
+    }
+}
 impl Desktop {
-    pub(crate) fn draw(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        if let Some(message) = self.appearance.poll(&ctx) {
-            self.message = Some(message);
-        }
-        let popup_open = Popup::is_any_open(&ctx);
-        if let Some(r) = self
-            .active
-            .as_ref()
-            .and_then(|job| job.result.try_recv().ok())
-        {
-            self.active = None;
-            self.reply = Some(r);
-        }
-        if let Some(f) = &mut self.file {
-            f.poll(&ctx);
-        }
-        if let Some(opened) = self
-            .opening
-            .as_ref()
-            .and_then(|job| job.result.try_recv().ok())
-        {
-            self.opening = None;
-            match opened {
-                Ok(Some(doc)) if self.file.as_ref().is_none_or(|f| !f.pending()) => {
-                    self.file = Some(Collection::new(doc));
-                    self.hidden = false;
-                    self.message = None;
+    pub(crate) fn new(shared: Shared) -> Self {
+        let mut this = Self::default();
+        this.shared = shared;
+        this
+    }
+    pub(crate) fn open(&mut self, cmd: Command, ctx: &Context) {
+        match cmd {
+            Command::Directory(p) => {
+                self.directory = Some(p.clone());
+                self.local_active = true;
+                self.scan = Some(Job::blocking(ctx, move || catalog::scan(&p)));
+            }
+            Command::File(entry) => {
+                self.hidden = false;
+                self.local_active = false;
+                if let Ok(mut store) = self.shared.lock() {
+                    if !entry.openapi {
+                        store.load(&entry.path, ctx);
+                        self.expanded.insert(entry.path.clone());
+                    }
+                    store.add(entry, ctx);
+                    self.bind(ctx, &mut store);
                 }
-                Ok(Some(_)) => {
-                    self.message = Some("Save current edits before opening another file".into())
+            }
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+    fn bind(&self, ctx: &Context, store: &mut Store) {
+        let binding = Binding {
+            ctx: ctx.clone(),
+            viewport: ctx.viewport_id(),
+            keys: self.tabs.iter().filter_map(|t| t.key.clone()).collect(),
+            expanded: self.expanded.clone(),
+        };
+        store.views.insert(self.id, binding);
+    }
+    fn poll(&mut self, ctx: &Context) {
+        for tab in &mut self.tabs {
+            if let Some(reply) = done(&mut tab.active) {
+                tab.reply = Some(reply)
+            }
+        }
+        if let Some(result) = done(&mut self.scan) {
+            match result {
+                Ok(list) => self.local = list,
+                Err(e) => self.message = Some(e),
+            }
+        }
+        if let Some(result) = done(&mut self.opening) {
+            let locating = self.locating.take();
+            match result {
+                Ok(Some(Command::File(entry))) if locating.is_some() => {
+                    if let Some(old) = locating
+                        && let Ok(mut store) = self.shared.lock()
+                    {
+                        store.replace(&old, entry, ctx);
+                    }
                 }
+                Ok(Some(cmd @ Command::Directory(_))) => self.launch = Some(cmd),
+                Ok(Some(cmd)) => self.open(cmd, ctx),
                 Err(e) => self.message = Some(e),
                 _ => {}
             }
         }
-        let pending = self.file.as_ref().is_some_and(Collection::pending);
-        if ctx.input(|i| i.viewport().close_requested()) && pending && !self.closing {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.confirm_close = true;
+    }
+    pub(crate) fn draw(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.poll(&ctx);
+        let shared = self.shared.clone();
+        let Ok(mut store) = shared.lock() else {
+            ui.label("Workspace unavailable");
+            return;
+        };
+        if store
+            .views
+            .get(&self.id)
+            .is_none_or(|v| v.viewport != ctx.viewport_id())
+        {
+            self.bind(&ctx, &mut store)
         }
-        if self.confirm_close {
-            egui::Window::new("Close PacketKite?")
-                .collapsible(false)
-                .show(&ctx, |ui| {
-                    if !pending {
-                        ui.label("Save finished.");
-                    } else {
-                        ui.label("Unsaved collection changes will be lost.");
-                    }
-                    if ui.button("Cancel").clicked() {
-                        self.confirm_close = false;
-                    }
-                    if ui
-                        .add_enabled(
-                            !self.file.as_ref().is_some_and(Collection::saving),
-                            egui::Button::new(if pending {
-                                "Discard changes and quit"
-                            } else {
-                                "Quit"
-                            }),
-                        )
-                        .clicked()
-                    {
-                        self.closing = true;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                });
+        store.poll(&ctx);
+        let before = self.expanded.len();
+        self.expanded
+            .retain(|p| store.global.iter().chain(&self.local).any(|e| e.path == *p));
+        if before != self.expanded.len() {
+            self.bind(&ctx, &mut store);
+            store.collect();
         }
-        let shortcut = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        if let Some(mode) = store.preference
+            && mode != ctx.options(|o| o.theme_preference)
+        {
+            ctx.set_theme(mode);
+        }
+        if let Some(err) = store.appearance.poll(&ctx) {
+            self.message = Some(err)
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.quit = true;
+        }
         let c = colors(ui);
-        Panel::top("bar")
-            .frame(style::frame(c.chrome, PAD, 0))
-            .exact_size(40.)
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 16.;
-                    let icon = ui.next_widget_position() + vec2(10., 0.);
-                    style::folder(ui.painter(), icon, c.ink);
-                    let can_open = !pending && self.opening.is_none() && self.active.is_none();
-                    if ui
-                        .add(Button::new("      Open collection…").frame(false))
-                        .on_hover_text("Open Postman v2.1 JSON")
-                        .clicked()
-                        || ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O))
-                    {
-                        if can_open {
-                            self.opening = Some(Job::spawn(&ctx, async {
-                                let Some(handle) = rfd::AsyncFileDialog::new()
-                                    .add_filter("Postman JSON", &["json"])
-                                    .pick_file()
-                                    .await
-                                else {
-                                    return Ok(None);
-                                };
-                                tokio::task::spawn_blocking(move || Document::open(handle.path()))
-                                    .await
-                                    .map_err(|e| e.to_string())?
-                                    .map(Some)
-                            }));
-                        } else {
-                            self.message =
-                                Some("Finish sending and save edits before opening a file.".into())
-                        }
-                    }
-                    if self.opening.is_some() {
-                        ui.label("Opening…");
-                    }
-                    if let Some(f) = &mut self.file {
-                        if ui
-                            .add(
-                                Button::new(if self.hidden {
-                                    "Show tree"
-                                } else {
-                                    "Hide tree"
-                                })
-                                .frame(false),
-                            )
-                            .clicked()
-                        {
-                            self.hidden = !self.hidden;
-                        }
-                        if ui
-                            .add_enabled(
-                                self.active.is_none(),
-                                Button::new("Temporary request").frame(false),
-                            )
-                            .clicked()
-                        {
-                            f.select(None);
-                            self.reply = None;
-                        }
-                        f.status(ui);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let about = ui.add(Button::new("      About").frame(false));
-                        let icon = about.rect.left_center() + vec2(8., 0.);
-                        ui.painter()
-                            .circle_stroke(icon, 6.5, Stroke::new(1.1, c.ink));
-                        ui.painter().text(
-                            icon,
-                            Align2::CENTER_CENTER,
-                            "i",
-                            FontId::proportional(12.),
-                            c.ink,
-                        );
-                        if about.clicked() {
-                            self.about = true;
-                        }
-                        self.appearance.button(ui);
-                    });
-                });
-            });
-        if self.about {
-            egui::Window::new("About PacketKite").open(&mut self.about).show(&ctx,|ui|{
-                ui.label("PacketKite 0.1.0 · © 2026 DPTechnics\nGPL-3.0-only · No warranty. Redistribution permitted under GPLv3.");
-                ScrollArea::vertical().max_height(280.).show(ui,|ui|{ui.label(include_str!("../LICENSE"));});
-            });
+        self.toolbar(ui, &mut store);
+        let mode = ctx.options(|o| o.theme_preference);
+        if store.preference != Some(mode) {
+            store.preference = Some(mode);
+            store.wake();
         }
         Panel::bottom("status")
             .frame(style::frame(c.chrome, PAD, 0))
             .exact_size(28.)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let (dot, _) = ui.allocate_exact_size(vec2(8., 8.), Sense::hover());
-                    ui.painter().circle_filled(dot.center(), 3.5, c.accent);
-                    ui.colored_label(
-                        c.muted,
-                        if self.active.is_some() {
-                            "Sending…"
-                        } else {
-                            "Ready"
-                        },
-                    );
+                    ui.colored_label(c.accent, "●");
+                    ui.label(if self.tabs[self.current].active.is_some() {
+                        "Sending…"
+                    } else {
+                        "Ready"
+                    });
                     ui.separator();
-                    ui.colored_label(c.muted, "Direct connection");
+                    ui.label("Direct connection");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.colored_label(c.muted, "Redirects off");
+                        ui.label("Redirects off");
                     });
                 });
             });
-        if let Some(message) = &self.message {
+        if let Some(msg) = self.message.as_ref().or(store.error.as_ref()) {
             let mut dismiss = false;
             Panel::top("error").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.colored_label(ui.visuals().error_fg_color, message);
                     dismiss = ui.button("Dismiss").clicked();
+                    ui.colored_label(ui.visuals().error_fg_color, msg);
                 });
             });
-            if dismiss {
-                self.message = None
+            if dismiss && self.message.take().is_none() {
+                store.error = None;
+                store.wake();
             }
         }
-        if let Some(f) = &mut self.file
-            && !self.hidden
-        {
-            Panel::left("tree")
-                .frame(style::frame(c.chrome, 8, 8))
-                .default_size(260.)
-                .size_range(190.0..=(ui.available_width() - 570.).clamp(190., 390.))
-                .show(ui, |ui| {
-                    if f.sidebar(ui, self.active.is_none()) {
-                        self.reply = None;
-                    }
-                });
+        if !self.hidden {
+            self.sidebar(ui, &mut store);
         }
-        let populated = self.file.as_ref().is_some_and(|f| f.selected.is_some());
-        let limit = (ui.available_height() - 170.).max(204.);
-        let panel = Panel::top(if populated {
-            "collection-editor"
-        } else {
-            "editor"
-        })
-        .frame(style::frame(c.paper, PAD, 8))
-        .default_size(if populated { 286. } else { 222. })
-        .size_range(200.0..=limit)
-        .resizable(true)
-        .show(ui, |ui| {
-            ui.set_min_height(ui.available_height());
-            let busy = self.active.is_some();
-            let send = if let Some(f) = &mut self.file
-                && let Some(id) = f.selected
-            {
-                f.edit(ui, id, busy)
-            } else {
-                ui.label(heading("New request"));
-                ui.add_space(4.);
-                editor::editor(ui, &mut self.draft, !self.started, busy, None).0
-            };
-            if !self.started {
-                ctx.request_repaint();
-            }
-            self.started = true;
-            if self.active.is_some() {
-                if send || (!popup_open && ctx.input(|i| i.key_pressed(Key::Escape))) {
-                    self.active = None;
-                    self.reply = Some(Err("Cancelled".into()));
-                }
-            } else if send || shortcut {
-                self.dispatch(&ctx)
-            }
-        });
-        let grip = Rect::from_center_size(panel.response.rect.center_bottom(), vec2(34., 4.));
-
-        egui::CentralPanel::default()
-            .frame(style::frame(c.paper, PAD, 2))
-            .show(ui, |ui| self.result(ui));
-        ui.painter().rect_filled(grip, 2., c.border);
+        self.tab_bar(ui, &mut store);
+        self.confirm(&ctx, &mut store);
+        let modal = self.prompt.is_some();
+        let tab = &mut self.tabs[self.current];
+        ui.push_id(tab.id, |ui| tab.editor(ui, &mut store, modal));
+        if self.closing {
+            self.closed = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
     }
 }
