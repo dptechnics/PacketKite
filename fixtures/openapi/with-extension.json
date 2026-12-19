@@ -1,0 +1,53 @@
+{
+  "openapi": "3.1.2",
+  "info": {
+    "title": "BlueCherry API",
+    "version": "1.0.0"
+  },
+  "x-vendor": {
+    "preserve": true
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:18080"
+    }
+  ],
+  "paths": {
+    "/devices": {
+      "get": {
+        "operationId": "listDevices",
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    }
+  },
+  "x-packetkite": {
+    "version": 1,
+    "variables": {
+      "base_url": "http://127.0.0.1:18080",
+      "token": {
+        "askOnUse": true
+      }
+    },
+    "authentication": {
+      "type": "bearer",
+      "token": "{{token}}"
+    },
+    "requests": [
+      {
+        "name": "List devices",
+        "operationId": "listDevices"
+      }
+    ],
+    "websockets": [
+      {
+        "name": "Live telemetry",
+        "url": "ws://127.0.0.1:18080/events",
+        "protocol": "raw"
+      }
+    ]
+  }
+}

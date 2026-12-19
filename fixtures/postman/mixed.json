@@ -1,0 +1,32 @@
+{
+  "info": {
+    "name": "Gateway",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Login",
+      "request": {
+        "method": "POST",
+        "url": "https://{{host}}/login"
+      }
+    }
+  ],
+  "packetkite": {
+    "version": 1,
+    "websockets": [
+      {
+        "position": 1,
+        "name": "Device events",
+        "url": "wss://{{host}}/events",
+        "messages": [
+          {
+            "name": "Read devices",
+            "kind": "hex",
+            "data": "02 FF 00 07 64 65 76 69 63 65 73 00 03 6A 77 74 00 7B 7D"
+          }
+        ]
+      }
+    ]
+  }
+}

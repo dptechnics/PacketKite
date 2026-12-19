@@ -1,0 +1,4 @@
+fixtures/** -text
+LICENSE -text
+*.rs text eol=lf
+Cargo.lock text eol=lf

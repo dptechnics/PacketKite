@@ -1,0 +1,53 @@
+{
+  "installed": "1.9.9",
+  "cases": [
+    {
+      "name": "minor version boundary",
+      "version": "1.10.0",
+      "verification": "valid",
+      "expected": "notify"
+    },
+    {
+      "name": "equal",
+      "version": "1.9.9",
+      "verification": "valid",
+      "expected": "no notice"
+    },
+    {
+      "name": "downgrade",
+      "version": "1.9.8",
+      "verification": "valid",
+      "expected": "no notice"
+    },
+    {
+      "name": "unstable",
+      "version": "2.0.0-rc.1",
+      "verification": "valid",
+      "expected": "no notice"
+    },
+    {
+      "name": "tamper",
+      "version": "2.0.0",
+      "verification": "invalid signature",
+      "expected": "reject"
+    },
+    {
+      "name": "obsolete",
+      "version": "2.0.0",
+      "verification": "expired",
+      "expected": "reject"
+    },
+    {
+      "name": "no connection",
+      "version": null,
+      "verification": "offline",
+      "expected": "silent at startup"
+    },
+    {
+      "name": "hung endpoint",
+      "version": null,
+      "verification": "timeout",
+      "expected": "silent at startup"
+    }
+  ]
+}

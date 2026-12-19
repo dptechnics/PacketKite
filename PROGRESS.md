@@ -1,0 +1,47 @@
+# PacketKite handoff
+
+Follow DESIGN.md §7. Current assignment stops at M1 for review.
+
+- [x] M0 Native shell and TLS path, Windows review build
+- [x] M1 Postman file test, Windows review build
+- [ ] M1b Sidebar and windows
+- [ ] M2 Everyday HTTP
+  - [ ] M2a Organization
+  - [ ] M2b Session and layout
+  - [ ] M2c Authentication and variables
+  - [ ] M2d TLS diagnostics
+  - [ ] M2e Bodies and viewers
+  - [ ] M2f Logbook and HAR
+- [ ] M3 WebSockets
+- [ ] M4 OpenAPI
+- [ ] M5 Distribution and updates
+
+## Review checkpoint · 18 December 2026
+
+Stopped after M1. No commits or publication. DESIGN.md and the supplied fixtures are unchanged. See [build instructions and manual smoke checklist](README.md), [implementation boundaries](ARCHITECTURE.md) and [Windows measurements and screenshots](measurements/README.md).
+
+- [x] Native Windows release launched with the isolated review harness. Captured focus, nested request, loopback response and HTTP 200 alongside Not saved.
+- [x] All 16 tests passed. Coverage includes 200, 404, delayed cancellation before headers and during streaming, 100 MiB counted with a bounded preview, serving-connection TLS 1.3 chain and hybrid group, duplicate keys, byte-preserving no-op and one-token saves, missing files, conflict during stalled persistence, retry without replay and newer edits remaining dirty.
+- [x] Isolated egui input tests exercise URL focus, long paste and copy, Tab, empty header focus, long header value, scrolling, nested tree selection, structured URL protection, Ctrl+S, Ctrl+Enter and Esc.
+- [x] cargo fmt --all -- --check, cargo clippy --all-targets --locked -- -D warnings, cargo test --locked and cargo build --release --locked passed. The normal executable has no review probes.
+- [ ] Private working set remains above the 30 MiB goal. See the renderer investigation before selecting a backend for release.
+- [ ] Manual native picker, OS clipboard, physical DPI transitions, Linux and macOS checks remain. No independent Postman import or schema validation was run.
+- [ ] Await review before M1b. Preserve the document and dispatch boundaries when adding shared file identities and independent window state.
+
+### Renderer follow-up · 19 December 2026
+
+[Windows renderer measurements and raw samples](measurements/RENDERER.md) cover native controls, OpenGL, DX12, Vulkan, software, font stress and up to five native windows per process. M1 measured 57.03 MiB median private working set. Bare WGL measured 59.87 MiB. The isolated software scene measured 8.27 MiB and needs full application and cross-platform validation. The 30 MiB goal and the 300 ms median warm focus goal remain open.
+
+Native picker cancellation and opening a disposable fixture passed in an isolated rfd release harness. The toolbar path remains manual. Windows denied a private clipboard station, so only egui-level clipboard checks passed. Formatting, Clippy, 16 tests and the normal release build passed. No production renderer change. Stopped at M1 for review.
+
+### Appearance follow-up
+
+The original screenshots used the review-only KITE_DARK override. The normal executable now provides a System / Light / Dark toolbar menu. The earlier performance results and screenshots predate this change.
+
+The release-mode isolated egui test clicked the menu and wrote all three preferences. Two launches per saved selection of the normal Windows release (SHA-256 `9349D91843E0DB0D94F5F20D3AE8ED77C3CB939DC27EA45257FA1AFFEC09EFDB`) used temporary AppData roots. The startup diagnostic reported System → Light, Light → Light and Dark → Dark on both launches with Windows reporting Light. Synthetic OS changes and native title-bar commands passed in tests. Physical OS theme switching, title-bar rendering, additional native windows and non-Windows platforms remain unverified. No M1b work started.
+
+### Recovery verification · 19 December 2026
+
+The workspace had no Git commits for a source comparison. Stable Rust 1.100.1 passed formatting, locked all-target Clippy with warnings denied, all 16 locked tests and the locked release build offline. The Windows executable matched the full SHA-256 above. With temporary AppData it reported System → Light and responded after five seconds. One sample measured 126.98 MiB total working set and 151.25 MiB private committed memory. Neither measures private working set.
+
+The README loopback example returned 200, 404 and 104,857,600 bytes on /large to curl. A two-second client timeout interrupted /delay before headers. Automated tests covered application cancellation, bounded preview, fixture preservation, conflicts and retry. The full manual desktop checklist, physical DPI changes, native clipboard, Linux and macOS remain unverified. M1 remains the review boundary.

@@ -1,0 +1,102 @@
+{
+  "info": {
+    "name": "PacketKite loopback",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Offline acceptance fixture · Δ"
+  },
+  "item": [
+    {
+      "name": "Lab",
+      "item": [
+        {
+          "name": "Devices",
+          "item": [
+            {
+              "name": "List devices",
+              "request": {
+                "method": "GET",
+                "header": [
+                  {
+                    "key": "X-Device",
+                    "value": "walter-02"
+                  },
+                  {
+                    "key": "X-Disabled",
+                    "value": "never-send",
+                    "disabled": true
+                  }
+                ],
+                "url": {
+                  "raw": "http://127.0.0.1:18080/devices?tag=a&tag=b",
+                  "protocol": "http",
+                  "host": [
+                    "127",
+                    "0",
+                    "0",
+                    "1"
+                  ],
+                  "port": "18080",
+                  "path": [
+                    "devices"
+                  ],
+                  "query": [
+                    {
+                      "key": "tag",
+                      "value": "a"
+                    },
+                    {
+                      "key": "tag",
+                      "value": "b"
+                    }
+                  ]
+                }
+              },
+              "response": [
+                {
+                  "name": "Saved example",
+                  "status": "OK",
+                  "code": 200,
+                  "body": "{\"items\":[]}"
+                }
+              ],
+              "x-keep": {
+                "nested": [
+                  true,
+                  7,
+                  "preserve me"
+                ]
+              }
+            },
+            {
+              "name": "Script preservation only",
+              "event": [
+                {
+                  "listen": "prerequest",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "// Preserve this example. Do not execute it."
+                    ]
+                  }
+                }
+              ],
+              "request": {
+                "method": "GET",
+                "url": "http://127.0.0.1:18080/other"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "site",
+      "value": "lab"
+    }
+  ],
+  "x-other-tool": {
+    "revision": "0007"
+  }
+}

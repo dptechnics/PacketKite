@@ -1,0 +1,66 @@
+# Cargo builds and local toolchains
+target/
+/.local/
+*.exe
+*.dll
+*.pdb
+*.so
+*.dylib
+*.app/
+
+# Private reference material and renderer experiments
+/ui-reference/
+/examples/renderer_probe.rs
+/renderer-experiments/
+
+# Keep only the reviewed benchmark series and captures
+/measurements/*
+!/measurements/*.md
+!/measurements/before/
+!/measurements/after/
+!/measurements/screenshots/
+!/measurements/renderer-data/
+/measurements/*/*
+!/measurements/before/build.txt
+!/measurements/before/launch.csv
+!/measurements/before/memory.txt
+!/measurements/after/build.txt
+!/measurements/after/launch.csv
+!/measurements/after/memory.txt
+!/measurements/after/layout.txt
+!/measurements/renderer-data/*.csv
+!/measurements/screenshots/conflict-1024-dark-1.25.png
+!/measurements/screenshots/launch-1280-light-1.png
+!/measurements/screenshots/populated-1280-light-1.png
+
+# Local settings, credentials and user data
+/.config/
+/.packetkite/
+/PacketKite/
+/appearance
+/settings.json
+.env
+.env.*
+!.env.example
+.cargo/credentials*
+credentials.json
+*.key
+*.pem
+*.p12
+*.pfx
+*.har
+*.postman_environment.json
+*.local.json
+
+# Editor, OS and temporary files
+.idea/
+.vscode/
+*.user
+*.swp
+*.tmp
+*.log
+*.raw
+*.bak
+*~
+Thumbs.db
+.DS_Store

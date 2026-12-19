@@ -1,0 +1,15 @@
+openapi: 3.1.2
+info:
+  title: BlueCherry API
+  version: 1.0.0
+# Keep this comment and the following vendor extension.
+x-vendor: {preserve: true}
+servers:
+  - url: http://127.0.0.1:18080
+paths:
+  /devices:
+    get:
+      operationId: listDevices
+      responses:
+        '200':
+          description: OK

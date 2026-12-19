@@ -1,0 +1,4 @@
+empty privateWS=60297216 totalWS=126623744 commit=157962240 cpu_s=0.890625
+label privateWS=60534784 totalWS=128544768 commit=158920704 cpu_s=0.75
+idle privateWS=61300736 totalWS=130650112 commit=158842880 cpu_s=0.828125
+end_cpu_s=0.90625 interval_s=60.0072628
