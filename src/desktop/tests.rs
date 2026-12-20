@@ -270,6 +270,7 @@ fn choose(ctx: &Context, app: &mut Desktop, label: &str) {
     let point = out
         .shapes
         .iter()
+        .rev()
         .find_map(|s| match &s.shape {
             Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() / 2.),
             _ => None,
@@ -596,4 +597,427 @@ async fn read_only_failure_retry_and_newer_edits_on_close() {
         Document::open(&path).unwrap().entries[0].draft.headers[0].value,
         "save-me"
     );
+}
+
+use super::{
+    operations::{Target, Work},
+    organize::Dialog,
+};
+use packetkite::document::structure::{Change, Disk};
+
+async fn settle(ctx: &Context, app: &mut Desktop) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            draw(ctx, app, vec![]);
+            if !app.shared.lock().unwrap().working() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+#[tokio::test]
+async fn first_save_preserves_tab_response_and_sends_only_on_command() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, _b, _right) = pair(dir.path());
+    let other = dir.path().join("other.json");
+    std::fs::copy(&path, &other).unwrap();
+    let other = other.canonicalize().unwrap();
+    let shared = left.shared.clone();
+    {
+        let mut s = shared.lock().unwrap();
+        s.add(catalog::inspect(&other).unwrap(), &a);
+        s.docs.insert(
+            other.clone(),
+            Collection::new(Document::open(&other).unwrap()),
+        );
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/temp", listener.local_addr().unwrap());
+    draw(&a, &mut left, vec![key(Key::N, Modifiers::COMMAND)]);
+    let i = left.current;
+    let id = left.tabs[i].id;
+    left.tabs[i].draft.url = url.clone();
+    for n in 0..3 {
+        if n == 2 {
+            draw(&a, &mut left, vec![key(Key::S, Modifiers::COMMAND)]);
+            assert!(matches!(left.organize.dialog, Some(Dialog::Save { .. })));
+            draw(&a, &mut left, vec![key(Key::Escape, Modifiers::NONE)]);
+            assert!(left.organize.dialog.is_none());
+            assert_eq!(left.tabs[i].draft.url, url);
+            assert!(left.tabs[i].reply.is_some());
+            left.first_save(i, false, &shared.lock().unwrap());
+            if let Some(Dialog::Save {
+                dest, name, parent, ..
+            }) = &mut left.organize.dialog
+            {
+                *dest = 1;
+                *name = "Status".into();
+                *parent = vec![0, 0];
+            }
+            draw(&a, &mut left, vec![]);
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while !shared.lock().unwrap().docs.contains_key(&other) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                    draw(&a, &mut left, vec![]);
+                }
+            })
+            .await
+            .unwrap();
+            choose(&a, &mut left, "Save Request");
+            settle(&a, &mut left).await;
+            assert_eq!(left.tabs[i].id, id);
+            {
+                let s = shared.lock().unwrap();
+                assert_eq!(
+                    left.tabs[i].key,
+                    Some((other.clone(), 2)),
+                    "modal={} error={:?} docs={:?}",
+                    left.organize.modal(),
+                    s.error,
+                    s.docs.keys()
+                );
+            }
+            assert!(left.tabs[i].reply.is_some());
+            assert!(left.tabs[i].active.is_none());
+            shared
+                .lock()
+                .unwrap()
+                .docs
+                .get_mut(&other)
+                .unwrap()
+                .edits
+                .get_mut(&2)
+                .unwrap()
+                .url
+                .push_str("/changed");
+        }
+        draw(&a, &mut left, vec![key(Key::Enter, Modifiers::COMMAND)]);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 512];
+            let size = socket.read(&mut buf).await.unwrap();
+            assert!(String::from_utf8_lossy(&buf[..size]).contains(if n == 2 {
+                "/temp/changed"
+            } else {
+                "/temp "
+            }));
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+            while left.tabs[i].active.is_some() {
+                left.poll(&a);
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+    finish_write(&a, &mut left, &other).await;
+    assert_eq!(Document::open(&other).unwrap().entries.len(), 3);
+    assert_eq!(
+        std::fs::read(path).unwrap(),
+        include_bytes!("../../fixtures/postman/roundtrip.json")
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(50), listener.accept())
+            .await
+            .is_err()
+    );
+}
+#[tokio::test]
+async fn shared_delete_counts_cancel_and_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, b, mut right) = pair(dir.path());
+    let shared = left.shared.clone();
+    right.tabs[1].active = Some(Job::spawn(&b, std::future::pending()));
+    draw(&b, &mut right, vec![]);
+    let mut op = Dialog::Delete(path.clone(), vec![0], String::new());
+    left.organize.dialog = Some(op);
+    draw(&a, &mut left, vec![]);
+    let (text, _) = organize::impact(&shared.lock().unwrap(), &path, &[0]).unwrap();
+    assert!(
+        text.contains("3 tabs")
+            && text.contains("2 windows")
+            && text.contains("1 request will be lost")
+    );
+    draw(&a, &mut left, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(left.tabs.len(), 2);
+    assert!(shared.lock().unwrap().docs[&path].dirty());
+    op = Dialog::Delete(path.clone(), vec![0], String::new());
+    left.organize.dialog = Some(op);
+    choose(&a, &mut left, "Delete Folder");
+    settle(&a, &mut left).await;
+    tokio::task::yield_now().await;
+    assert!(right.tabs[1].active.as_ref().unwrap().task.is_finished());
+    draw(&b, &mut right, vec![]);
+    assert_eq!((left.tabs.len(), right.tabs.len()), (1, 1));
+    assert!(Document::open(&path).unwrap().entries.is_empty());
+}
+#[tokio::test]
+async fn scheduled_edits_survive_transfer_and_queued_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, b, mut right) = pair(dir.path());
+    let shared = left.shared.clone();
+    let dest = dir.path().join("target.json");
+    let new = packetkite::document::structure::create(&dest, None, None).unwrap();
+    let dest = new.path.clone();
+    {
+        let mut s = shared.lock().unwrap();
+        s.docs.insert(dest.clone(), Collection::new(new));
+        s.docs.get_mut(&path).unwrap().save(&a);
+        let work = Work::Edit(
+            path.clone(),
+            Some(dest.clone()),
+            Change::Transfer {
+                from: vec![0, 0, 0],
+                parent: vec![],
+                at: 0,
+                copy: false,
+            },
+        );
+        assert!(s.submit(&a, work, Target::default()));
+        let f = s.docs.get_mut(&path).unwrap();
+        f.edits.get_mut(&1).unwrap().url.push_str("/newer");
+        f.save(&b);
+    }
+    settle(&a, &mut left).await;
+    draw(&b, &mut right, vec![]);
+    finish_write(&b, &mut right, &path).await;
+    assert_eq!(left.tabs[1].key, Some((dest.clone(), 0)));
+    assert_eq!(right.tabs[1].key, left.tabs[1].key);
+    assert_eq!(right.tabs[2].key, Some((path.clone(), 0)));
+    assert!(
+        Document::open(&path).unwrap().entries[0]
+            .draft
+            .url
+            .ends_with("/newer")
+    );
+    assert_eq!(
+        Document::open(&dest).unwrap().entries[0].draft.headers[0].value,
+        "shared"
+    );
+}
+#[tokio::test]
+async fn clean_reload_retains_view_and_conflict_protects_new_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, b, mut right) = pair(dir.path());
+    let shared = left.shared.clone();
+    left.tabs[1].reply = Some(Err("prior response".into()));
+    shared
+        .lock()
+        .unwrap()
+        .docs
+        .get_mut(&path)
+        .unwrap()
+        .discard(0);
+    let source = std::fs::read_to_string(&path).unwrap();
+    for name in ["revision two", "revision three"] {
+        std::fs::write(&path, source.replace("PacketKite loopback", name)).unwrap();
+        shared.lock().unwrap().rescan();
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            loop {
+                draw(&a, &mut left, vec![]);
+                draw(&b, &mut right, vec![]);
+                let ready = {
+                    let s = shared.lock().unwrap();
+                    let f = &s.docs[&path];
+                    f.doc.name == name || matches!(f.disk, Some(Disk::Changed(_)))
+                };
+                if ready {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(4)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(left.tabs[1].reply.is_some());
+        let mut s = shared.lock().unwrap();
+        assert_eq!(s.docs[&path].doc.name, "revision two");
+        s.docs
+            .get_mut(&path)
+            .unwrap()
+            .edits
+            .get_mut(&0)
+            .unwrap()
+            .headers[0]
+            .value = "local".into();
+    }
+    shared.lock().unwrap().reload(&a, &path);
+    draw(&a, &mut left, vec![]);
+    assert_eq!(
+        shared.lock().unwrap().docs[&path].doc.name,
+        "revision three"
+    );
+}
+#[test]
+fn shortest_unique_hints_and_same_directory_filenames() {
+    let entry = |p: &str| Reference {
+        path: p.into(),
+        name: "API".into(),
+        missing: false,
+        openapi: false,
+    };
+    let a = entry("Blue/docs/api.json");
+    let b = entry("Walter/docs/api.json");
+    assert_eq!(
+        organize::hint(&[a.clone(), b], &a),
+        Path::new("Blue").join("docs").display().to_string()
+    );
+    assert_eq!(
+        organize::hint(&[a.clone(), entry("Blue/docs/other.json")], &a),
+        "api.json"
+    );
+    assert_eq!(organize::hint(std::slice::from_ref(&a), &a), "");
+}
+
+#[tokio::test]
+async fn read_only_delete_retains_jobs_and_removal_preserves_local_membership() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, b, mut right) = pair(dir.path());
+    let shared = left.shared.clone();
+    let entry = catalog::inspect(&path).unwrap();
+    left.local.push(entry.clone());
+    left.tabs[1].active = Some(Job::spawn(&a, std::future::pending()));
+    draw(&a, &mut left, vec![]);
+    let (impact, _) = organize::impact(&shared.lock().unwrap(), &path, &[0]).unwrap();
+    assert!(impact.contains("1 running request"));
+    let perms = std::fs::metadata(&path).unwrap().permissions();
+    let mut locked = perms.clone();
+    locked.set_readonly(true);
+    std::fs::set_permissions(&path, locked).unwrap();
+    left.organize.dialog = Some(Dialog::Delete(path.clone(), vec![0], String::new()));
+    choose(&a, &mut left, "Delete Folder");
+    settle(&a, &mut left).await;
+    std::fs::set_permissions(&path, perms).unwrap();
+    draw(&b, &mut right, vec![]);
+    assert_eq!((left.tabs.len(), right.tabs.len()), (2, 3));
+    assert!(left.tabs[1].active.is_some());
+    {
+        let mut s = shared.lock().unwrap();
+        assert!(s.error.take().unwrap().contains("Deletion rolled back"));
+        assert!(s.ops.retry.is_none() && s.docs[&path].dirty());
+    }
+    left.organize.dialog = Some(Dialog::Remove(entry.clone()));
+    draw(&a, &mut left, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert_eq!(shared.lock().unwrap().global.len(), 1);
+    left.organize.dialog = Some(Dialog::Remove(entry.clone()));
+    choose(&a, &mut left, "Remove from Global");
+    assert_eq!(left.local, [entry]);
+    assert!(left.tabs[1].active.is_some());
+    assert!(shared.lock().unwrap().global.is_empty());
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        include_bytes!("../../fixtures/postman/roundtrip.json")
+    );
+    shared.lock().unwrap().docs.get_mut(&path).unwrap().save(&a);
+    finish_write(&a, &mut left, &path).await;
+    assert_eq!(Document::open(&path).unwrap().entries.len(), 2);
+}
+#[tokio::test]
+async fn new_collection_first_save_and_close_without_replaying() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Device lab.v2.json");
+    let mut app = Desktop::default();
+    let ctx = Context::default();
+    style::setup(&ctx);
+    let shared = app.shared.clone();
+    app.tabs[0].draft.url = "http://127.0.0.1:18080/status".into();
+    let id = app.tabs[0].id;
+    draw(&ctx, &mut app, vec![]);
+    let create = Work::Create(
+        p.clone(),
+        Some(("Health".into(), app.tabs[0].draft.clone())),
+        None,
+    );
+    shared.lock().unwrap().submit(
+        &ctx,
+        create,
+        Target {
+            window: app.id,
+            tab: Some(id),
+            ..Default::default()
+        },
+    );
+    settle(&ctx, &mut app).await;
+    assert_eq!(app.tabs[0].id, id);
+    assert_eq!(app.tabs[0].key, Some((p.canonicalize().unwrap(), 0)));
+    assert!(app.tabs[0].active.is_none());
+    assert_eq!(shared.lock().unwrap().global[0].name, "Device lab.v2");
+    assert_eq!(Document::open(&p).unwrap().entries.len(), 1);
+}
+
+#[tokio::test]
+async fn inline_creation_cancel_root_and_nested() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, _b, _right) = pair(dir.path());
+    left.expanded.insert(path.clone());
+    let shared = left.shared.clone();
+    left.bind(&a, &mut shared.lock().unwrap());
+    draw(&a, &mut left, vec![]);
+    left.organize.start(path.clone(), vec![], false);
+    draw(&a, &mut left, vec![]);
+    draw(&a, &mut left, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(left.organize.edit.is_none());
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        include_bytes!("../../fixtures/postman/roundtrip.json")
+    );
+    for (parent, name) in [(vec![], "Root health"), (vec![0, 0], "Device health")] {
+        left.organize.start(path.clone(), parent, false);
+        draw(&a, &mut left, vec![]);
+        draw(
+            &a,
+            &mut left,
+            vec![key(Key::A, Modifiers::COMMAND), Event::Paste(name.into())],
+        );
+        draw(&a, &mut left, vec![key(Key::Enter, Modifiers::NONE)]);
+        settle(&a, &mut left).await;
+        assert!(
+            left.tabs[left.current].trail.ends_with(name),
+            "{}",
+            left.tabs[left.current].trail
+        );
+        assert!(left.tabs[left.current].active.is_none());
+    }
+    let doc = Document::open(&path).unwrap();
+    assert_eq!(doc.entries[2].name, "Device health");
+    assert_eq!(doc.entries[3].name, "Root health");
+    assert_eq!(doc.entries[0].draft.headers[0].value, "shared");
+}
+#[tokio::test]
+async fn temporary_close_cancel_and_failed_first_save_preserve_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    style::setup(&ctx);
+    let mut app = Desktop::default();
+    app.tabs[0].draft.url = "http://127.0.0.1:18080/status".into();
+    app.tabs[0].reply = Some(Err("prior response".into()));
+    let before = app.tabs[0].draft.clone();
+    draw(&ctx, &mut app, vec![]);
+    draw(&ctx, &mut app, vec![key(Key::W, Modifiers::COMMAND)]);
+    choose(&ctx, &mut app, "Save Request");
+    assert!(app.organize.modal());
+    draw(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    let p = dir.path().join("missing/collection.json");
+    app.shared.lock().unwrap().submit(
+        &ctx,
+        Work::Create(p.clone(), Some(("Health".into(), before.clone())), None),
+        Target {
+            window: app.id,
+            tab: Some(app.tabs[0].id),
+            close: true,
+            quit: false,
+        },
+    );
+    settle(&ctx, &mut app).await;
+    assert!(!p.exists() && !p.parent().unwrap().exists());
+    assert_eq!(app.tabs[0].draft, before);
+    assert!(app.tabs[0].reply.is_some() && app.tabs[0].key.is_none());
+    assert!(app.shared.lock().unwrap().global.is_empty());
 }

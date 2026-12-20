@@ -1,3 +1,5 @@
+[M2a organization, transfer and memory results](EDITING.md)
+
 [M1b Windows workspace measurements and images](WORKSPACE.md)
 
 # M0 and M1 Windows review · 18 December 2026

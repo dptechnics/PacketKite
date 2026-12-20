@@ -16,13 +16,9 @@ pub(super) fn editor(
     let c = colors(ui);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let save_rect = Rect::from_min_size(row.right_top() - vec2(86., 0.), vec2(86., HEIGHT));
-    let send_rect = if entry.is_none() {
-        row.with_min_x(row.right() - 100.)
-    } else {
-        save_rect
-            .translate(vec2(-108., 0.))
-            .with_max_x(save_rect.left() - GAP)
-    };
+    let send_rect = save_rect
+        .translate(vec2(-108., 0.))
+        .with_max_x(save_rect.left() - GAP);
     let group = row.with_max_x(send_rect.left() - GAP);
     let method = group.with_max_x(group.left() + 92.);
     let url = group.with_min_x(method.right());
@@ -106,7 +102,7 @@ pub(super) fn editor(
             StrokeKind::Outside,
         );
     }
-    let save_clicked = if entry.is_some() {
+    let save_clicked = {
         let mut save_ui = ui.new_child(
             UiBuilder::new()
                 .max_rect(save_rect)
@@ -148,8 +144,6 @@ pub(super) fn editor(
             );
         }
         save.clicked()
-    } else {
-        false
     };
     ui.add_space(8.);
     let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());

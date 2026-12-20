@@ -1,5 +1,6 @@
 //! Source-preserving Postman v2.1 adapter. All parsing and writes run off the UI thread.
 mod json;
+pub mod structure;
 use crate::request::{Draft, Header};
 use json::Node;
 use std::{
@@ -17,6 +18,7 @@ pub enum Item {
     Request(usize),
 }
 pub struct Entry {
+    id: Option<String>,
     pub name: String,
     pub draft: Draft,
     pub blocked: Option<String>,
@@ -169,6 +171,7 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
         }
     }
     Entry {
+        id: None,
         name,
         draft,
         blocked: blocked.map(String::from),
@@ -190,7 +193,9 @@ fn walk(node: &Node, policy: Policy, entries: &mut Vec<Entry>) -> Result<Vec<Ite
         let name = child.string("name").unwrap_or_else(|| "Untitled".into());
         if let Some(req) = child.get("request") {
             tree.push(Item::Request(entries.len()));
-            entries.push(entry(name, req, policy.inherit(child)));
+            let mut value = entry(name, req, policy.inherit(child));
+            value.id = child.string("id");
+            entries.push(value);
         } else {
             tree.push(Item::Folder(name, walk(child, policy, entries)?))
         }

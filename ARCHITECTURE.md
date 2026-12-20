@@ -1,4 +1,67 @@
-# PacketKite through M1b
+# PacketKite through M2a
+
+## M2a collection editing
+
+The editor passes a revision-relative child address to the Postman adapter.
+A structural job holds immutable document handles and snapshots of touched
+drafts. It patches dirty scalar ranges first. Rename changes a single name
+or inserts a missing field. Array operations splice original JSON substrings
+and adjacent delimiters. Transferred subtrees retain their opaque fields,
+formatting and unresolved templates. The adapter parses the resulting JSON
+and checks request counts before staging. The existing 32 MiB source and
+96-level JSON limits apply. Structural preparation uses temporary strings,
+range indexes and new revisions on a worker. It does not keep a cloned tree
+in each window.
+
+### Transaction boundaries
+
+The shared store admits one structural operation at a time. It reserves
+affected canonical paths in sorted order before yielding to a worker,
+drains existing scalar writes and defers subsequent save requests.
+Unrelated scalar saves and HTTP dispatch continue. Other structural commands
+during a transaction are declined with a visible message. A reservation
+covers the entire copy operation, though only its destination is written.
+
+The worker compares exact bytes against loaded revisions, stages siblings
+with permissions, flushes them and checks the staged bytes. A move installs
+the destination first and verifies it before rechecking and replacing the
+source. A failed second replacement triggers compensation only while both
+revisions are known. The original source must still be intact and the
+destination must still match the installed version. Compensation rechecks
+both files and verifies restored bytes. Uncertain outcomes leave the
+available copies in place and surface Move incomplete with both paths.
+A crash can leave duplicates. Ordinary filesystems also leave a narrow race
+between a final comparison and rename. No transaction database, permanent
+journal or background recovery is introduced.
+
+An operation returns a mapping from old request identities to new positions.
+The store remaps current drafts, retaining edits made after the snapshot,
+and queues per-window tab updates. Copies receive independent handles.
+Deleting a subtree freezes its affected editor inputs during the write.
+The tabs and running jobs remain alive until successful publication.
+Shared abort handles let the store cancel deleted jobs without waiting for
+a minimized window to redraw.
+A failed deletion leaves the old tree and jobs in place and has no retry
+entry. A failed ordinary single-file structural save can be retried explicitly.
+Temporary first save converts the existing tab only after successful creation.
+
+### External changes
+
+The existing notify dependency watches parent directories on a worker,
+filters file events and coalesces wakes. Focus changes also schedule checks.
+Source protection is independent of notification delivery. Clean reloads
+match a unique item ID or a unique folder trail, name, method and URL.
+Unmatched or ambiguous tabs are closed to avoid transferring response data
+to the wrong request. An invalid replacement leaves the usable revision
+in memory. A conflict blocks automatic writes. Overwrite compares the exact
+external bytes again. Recreate uses no-clobber publication. Save As creates
+a separate collection and leaves the original and its conflict intact.
+
+New Collection and Save As use rfd. The initiating window supplies its
+project directory or file context, with Home as fallback. No new runtime
+dependencies were added. Development measurements use the review-only
+organization example and an independent Python reader for the emitted
+subset. See [M2a evidence](measurements/EDITING.md).
 
 ## M1b workspace
 

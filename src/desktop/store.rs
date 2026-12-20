@@ -13,10 +13,13 @@ pub(super) struct Binding {
     pub ctx: Context,
     pub viewport: ViewportId,
     pub keys: Vec<Key>,
+    pub running: Vec<(Key, tokio::task::AbortHandle)>,
+    pub updates: Vec<Arc<super::operations::Update>>,
     pub expanded: HashSet<PathBuf>,
 }
 #[derive(Default)]
 pub(crate) struct Store {
+    pub(super) ops: super::operations::Operations,
     pub(super) global: Vec<Reference>,
     pub(super) docs: HashMap<PathBuf, Collection>,
     pub(super) views: HashMap<u64, Binding>,
@@ -57,6 +60,7 @@ impl Store {
         self.docs.retain(|p, c| {
             c.saving()
                 || c.dirty()
+                || c.structural_error
                 || self
                     .views
                     .values()
@@ -187,8 +191,12 @@ impl Store {
         for f in self.docs.values_mut() {
             let revision = f.generation;
             f.poll(ctx);
+            if revision != f.generation {
+                self.ops.rescan = true;
+            }
             changed |= revision != f.generation;
         }
+        self.operations(ctx);
         if changed {
             self.collect();
             self.wake()

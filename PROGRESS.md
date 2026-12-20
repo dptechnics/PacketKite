@@ -1,13 +1,13 @@
 # PacketKite handoff
 
-Follow DESIGN.md §7. M1a approved. Current assignment stops after M1b.
+Follow DESIGN.md §7. M1b approved and merged. Stop after the M2a review checkpoint.
 
 - [x] M0 Native shell and TLS path, Windows review build
 - [x] M1 Postman file test, Windows review build
 - [x] M1a Software renderer evaluation on the experimental branch
-- [x] M1b Sidebar and windows · Windows review branch
+- [x] M1b Sidebar and windows · approved on master
 - [ ] M2 Everyday HTTP
-  - [ ] M2a Organization
+  - [x] M2a Organization · Windows implementation for review, official schema validation pending
   - [ ] M2b Session and layout
   - [ ] M2c Authentication and variables
   - [ ] M2d TLS diagnostics
@@ -16,6 +16,35 @@ Follow DESIGN.md §7. M1a approved. Current assignment stops after M1b.
 - [ ] M3 WebSockets
 - [ ] M4 OpenAPI
 - [ ] M5 Distribution and updates
+
+## M2a Windows review · 20 December 2026
+
+Verified a clean M1b branch at `10f54f49c1ed82035bf213fcd11fbba6bd22fad8`,
+fast-forwarded local master and passed the default locked release build and
+28 tests there. Work continued on `feature/m2a-collection-editing`. No
+M2b work, fixture changes or DESIGN.md changes.
+
+- Added native collection creation, temporary first save and close handling,
+  inline names, duplicate hints, filter, drag ordering, subtree transfers,
+  deletion and removal confirmations, conflict protection and Save As.
+- Destination-first moves retain both source revisions. Fault injection
+  covered preparation, both stages, both replacements, compensation failure
+  and external changes. Verified byte-for-byte rollback and preservation
+  of active jobs on failed deletion. Successful deletion cancels jobs from
+  shared bindings even before another window redraws.
+- Windows tests passed on software (43) and glow (42), along with formatting,
+  Clippy with warnings denied and locked release builds. Both native save
+  dialogs opened and cancelled without creating files. Independent Python
+  checks passed on generated new and edited documents. Pinned official
+  schema and independent Postman SDK checks remain outstanding because the
+  downloads were not permitted. No runtime network dependency was added.
+- [Evidence, limitations and ten captures](measurements/EDITING.md).
+  Median 2 MiB file open was 7.097 ms. Five windows sharing it used 34.43
+  MiB. The follow-up 100-cycle run showed fluctuating retained working set
+  and stable handles. Profile heap behavior before treating this as resolved.
+- Still unverified on Linux and macOS. Repeat interactive native chooser,
+  overwrite, mixed-DPI drag, accessibility, interrupted-drive and full glow
+  multi-window checks. Temporary session restoration remains M2b.
 
 ## M1b Windows review · 19 December 2026
 

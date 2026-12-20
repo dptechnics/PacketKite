@@ -41,6 +41,8 @@ impl<T> Drop for Job<T> {
     }
 }
 
+mod operations;
+mod organize;
 mod sidebar;
 mod store;
 mod tabs;
@@ -86,6 +88,7 @@ struct Tab {
     headers: bool,
     page: usize,
     started: bool,
+    save_as: bool,
     skip_scripts: bool,
 }
 impl Tab {
@@ -137,7 +140,11 @@ impl Tab {
                 } else {
                     ui.label(heading("New request"));
                     ui.add_space(4.);
-                    editor::editor(ui, &mut self.draft, !self.started, busy, None).0
+                    let (send, save, _) =
+                        editor::editor(ui, &mut self.draft, !self.started, busy, None);
+                    self.save_as = save
+                        || (!popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)));
+                    send
                 };
                 if !self.started {
                     ctx.request_repaint();
@@ -184,6 +191,7 @@ pub(crate) struct Desktop {
     closing: bool,
     prompt: Option<tabs::Prompt>,
     quit: bool,
+    organize: organize::Organizer,
     about: bool,
     pub(crate) closed: bool,
     pub(crate) launch: Option<Command>,
@@ -208,6 +216,7 @@ impl Default for Desktop {
             closing: false,
             prompt: None,
             quit: false,
+            organize: Default::default(),
             about: false,
             closed: false,
             launch: None,
@@ -237,13 +246,16 @@ impl Desktop {
                 self.scan = Some(Job::blocking(ctx, move || catalog::scan(&p)));
             }
             Command::File(entry) => {
+                self.organize.context = entry.path.parent().map(Path::to_owned);
                 self.hidden = false;
                 self.local_active = false;
-                if let Ok(mut store) = self.shared.lock() {
+                let shared = self.shared.clone();
+                if let Ok(mut store) = shared.lock() {
                     if !entry.openapi {
                         store.load(&entry.path, ctx);
                         self.expanded.insert(entry.path.clone());
                     }
+                    self.updates(&mut store, ctx);
                     store.add(entry, ctx);
                     self.bind(ctx, &mut store);
                 }
@@ -258,6 +270,12 @@ impl Desktop {
             viewport: ctx.viewport_id(),
             keys: self.tabs.iter().filter_map(|t| t.key.clone()).collect(),
             expanded: self.expanded.clone(),
+            running: vec![],
+            updates: store
+                .views
+                .get_mut(&self.id)
+                .map(|v| std::mem::take(&mut v.updates))
+                .unwrap_or_default(),
         };
         store.views.insert(self.id, binding);
     }
@@ -305,7 +323,26 @@ impl Desktop {
         {
             self.bind(&ctx, &mut store)
         }
+        if ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, Event::WindowFocused(true)))
+        }) {
+            store.rescan()
+        }
         store.poll(&ctx);
+        self.updates(&mut store, &ctx);
+        for f in &mut self.local {
+            if let Some(doc) = store.docs.get(&f.path) {
+                f.name = doc.doc.name.clone();
+                f.missing = matches!(
+                    doc.disk,
+                    Some(packetkite::document::structure::Disk::Missing)
+                );
+            }
+        }
+        self.organizer(&ctx, &mut store);
+        self.updates(&mut store, &ctx);
         let before = self.expanded.len();
         self.expanded
             .retain(|p| store.global.iter().chain(&self.local).any(|e| e.path == *p));
@@ -323,7 +360,7 @@ impl Desktop {
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.quit = true;
+            self.quit = !store.working() && !self.organize.modal();
         }
         let c = colors(ui);
         self.toolbar(ui, &mut store);
@@ -363,14 +400,49 @@ impl Desktop {
                 store.wake();
             }
         }
+        if store.ops.retry.is_some() && !store.working() {
+            Panel::top("retry-action").show(ui, |ui| {
+                ui.label("Structural change pending");
+                if ui.button("Retry structural save").clicked()
+                    && let Some(work) = store.ops.retry.clone()
+                {
+                    store.submit(
+                        &ctx,
+                        work,
+                        operations::Target {
+                            window: self.id,
+                            ..Default::default()
+                        },
+                    );
+                }
+            });
+        }
+
         if !self.hidden {
             self.sidebar(ui, &mut store);
         }
         self.tab_bar(ui, &mut store);
         self.confirm(&ctx, &mut store);
-        let modal = self.prompt.is_some();
+        let modal = self.prompt.is_some() || self.organize.modal();
         let tab = &mut self.tabs[self.current];
-        ui.push_id(tab.id, |ui| tab.editor(ui, &mut store, modal));
+        let frozen = store.frozen(tab.id, tab.key.as_ref());
+        ui.push_id(tab.id, |ui| {
+            if frozen {
+                ui.disable()
+            }
+            tab.editor(ui, &mut store, modal || frozen)
+        });
+        if std::mem::take(&mut tab.save_as) {
+            self.first_save(self.current, false, &store);
+            ctx.request_repaint();
+        }
+        if let Some(view) = store.views.get_mut(&self.id) {
+            view.running = self
+                .tabs
+                .iter()
+                .filter_map(|t| Some((t.key.clone()?, t.active.as_ref()?.task.abort_handle())))
+                .collect();
+        }
         if self.closing {
             self.closed = true;
             ctx.send_viewport_cmd(ViewportCommand::Close);

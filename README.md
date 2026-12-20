@@ -1,6 +1,6 @@
 # PacketKite
 
-Native HTTP client for Windows, Linux and macOS. M1b workspace review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
+Native HTTP client for Windows, Linux and macOS. M2a collection editing review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
 
 ## Appearance
 
@@ -67,8 +67,39 @@ entry from that list. OpenAPI is identified for discovery only.
 Use **+** or Ctrl+N for a draft, Ctrl+W to close a tab and Ctrl+S to save
 the active collection across windows. Use Cmd on macOS. Send captures the
 request and independently attempts the same save. Discard restores one
-request in every view. Edited temporary drafts offer discard or cancel.
-Check [M1b results and screenshots](measurements/WORKSPACE.md) for limitations.
+request in every view. Edited temporary tabs offer Save Request, Discard Request and Cancel.
+
+## Organizing collections
+
+The **+** beside Global starts New Collection. Pick a JSON filename in the
+native dialog. The initial display name comes from the filename without
+its final extension. Edit the selected name or press Escape to keep it.
+The chosen file keeps its path when the display name changes.
+
+The **+** beside the request tabs makes a temporary request. Send leaves
+it unassigned. Press Ctrl+S to choose a request name, collection and nested
+folder or New Collection. A successful save keeps the same tab and response.
+Use a collection or folder context menu to create an item directly. Enter
+commits the name. Escape cancels. Use F2 on a selected row to rename it.
+
+Expand the target collection first. Drag an item to an insertion line,
+a highlighted folder or a collection root. Hold Ctrl when dropping to copy.
+Moving a folder includes its descendants. Find filters names in expanded
+collections. Dragging collection headers changes only sidebar order.
+
+**Structural changes immediately save all pending edits in the affected
+collections across windows.** Copy saves only the destination. Remove from
+Global keeps files and open requests. Confirming Delete closes affected
+tabs only after the save succeeds.
+
+For an external conflict, choose Resolve. Reload from Disk discards shared
+local changes. Overwrite File replaces the confirmed external version.
+Save As writes a separate copy and keeps the original open. A missing file
+requires explicit recreation or Save As. Send remains independent.
+If a move is incomplete, inspect both paths and preserve both versions
+before taking further action. There is no cross-filesystem atomic commit.
+
+See [M2a results and screenshots](measurements/EDITING.md).
 
 ## Manual smoke checklist
 
@@ -76,8 +107,9 @@ Check [M1b results and screenshots](measurements/WORKSPACE.md) for limitations.
 2. Launch PacketKite, paste `http://127.0.0.1:18080/`, then press Ctrl+Enter (Cmd+Enter on macOS). Check 200, HTTP version, time, size, selectable Body and Headers. Try /404, /delay followed by Esc or Cancel, and /large for the partial-preview notice. Drag the divider and resize the window.
 3. Try long URLs, long header values, duplicate keys and disabled rows. Focus the empty header row without typing. Confirm no header was added. Tab between fields and copy a selection. Check both themes and desktop scaling.
 4. Copy `fixtures/postman/roundtrip.json` to a disposable directory. Use Open collection or Ctrl+O and select Lab → Devices → List devices. Save with Ctrl+S. Confirm bytes and modification time are unchanged. Set X-Device to walter-02 and Send. Compare against `fixtures/postman/expected-after-edit.json` with `Get-FileHash`. Check repeated tags, absence of X-Disabled on the wire and the sibling script warning.
-5. On another disposable copy, change the header and make the file read-only before Send. Expect HTTP 200 alongside Not saved. Toggle Hide sidebar. Restore write access, choose Retry save and confirm the server receives no second request. Repeat with an external edit and confirm external bytes survive. Preserve both versions externally before manually resolving a conflict. The review build has no force-overwrite action.
-6. Close with unsaved edits and cancel the prompt. Save before quitting. Temporary requests have no persistence or recovery in this build.
+5. On another disposable copy, change the header and make the file read-only before Send. Expect HTTP 200 alongside Not saved. Toggle Hide sidebar. Restore write access, choose Retry save and confirm the server receives no second request. Repeat with an external edit and confirm external bytes survive. Use Resolve and Save As to preserve a separate copy. Verify a newer external edit prevents an outdated overwrite.
+6. In two disposable files, create nested folders, move one request and Ctrl+drag a folder to copy. Reopen both files and check order. Confirm that cancelling a deletion or removal changes neither file.
+7. Close with unsaved edits and cancel the prompt. Save before quitting. Temporary requests have no persistence or recovery in this build.
 
 ## Review scope
 

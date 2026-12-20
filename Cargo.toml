@@ -47,3 +47,7 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 
 [profile.release]
 strip = true
+
+[[example]]
+name = "organization"
+required-features = ["review"]

@@ -13,13 +13,24 @@ pub(super) struct Collection {
     pub(super) edits: Edits,
     running: Option<Job<Result<Option<Document>, String>>>,
     queued: Option<Edits>,
+    pub structural_error: bool,
+    pub reserved: bool,
+    pub deferred: bool,
+    pub disk: Option<packetkite::document::structure::Disk>,
     pub failure: Option<String>,
 }
 impl Collection {
     pub fn new(doc: Document) -> Self {
+        Self::from_arc(Arc::new(doc))
+    }
+    pub fn from_arc(doc: Arc<Document>) -> Self {
         Self {
+            structural_error: false,
+            reserved: false,
+            deferred: false,
+            disk: None,
             rows: super::sidebar::rows(&doc.tree),
-            doc: Arc::new(doc),
+            doc,
             generation: 0,
             edits: Edits::new(),
             running: None,
@@ -53,7 +64,7 @@ impl Collection {
         }
         self.edits.insert(id, self.doc.entries[id].draft.clone());
         self.generation += 1;
-        if !self.dirty() {
+        if !self.dirty() && self.disk.is_none() && !self.structural_error {
             self.failure = None;
         }
     }
@@ -68,6 +79,9 @@ impl Collection {
         self.edits[&id].plan()
     }
     pub fn saving(&self) -> bool {
+        self.reserved || self.writing()
+    }
+    pub fn writing(&self) -> bool {
         self.running.is_some()
     }
     pub fn dirty(&self) -> bool {
@@ -78,12 +92,19 @@ impl Collection {
 
     pub fn save(&mut self, ctx: &Context) {
         self.generation += 1;
+        if self.disk.is_some() {
+            return;
+        }
+        if self.reserved {
+            self.deferred = true;
+            return;
+        }
         if self.saving() {
             // Coalesce explicit saves to the latest requested snapshot. Include reversions.
             self.queued = Some(self.edits.clone());
         } else if self.dirty() {
             self.start(ctx, self.edits.clone())
-        } else {
+        } else if !self.structural_error {
             self.failure = None;
         }
     }
@@ -104,7 +125,9 @@ impl Collection {
                     if let Some(doc) = next {
                         self.doc = Arc::new(doc)
                     }
-                    self.failure = None;
+                    if !self.structural_error {
+                        self.failure = None;
+                    }
                 }
                 Err(e) => self.failure = Some(e),
             }
@@ -124,7 +147,7 @@ impl Collection {
                 },
             )
             .on_hover_text(format!("{}\n{error}", self.doc.path.display()));
-            if ui.button("Retry save").clicked() {
+            if self.disk.is_none() && !self.structural_error && ui.button("Retry save").clicked() {
                 self.save(ui.ctx());
             }
         } else if self.saving() {

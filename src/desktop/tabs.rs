@@ -56,6 +56,9 @@ impl Desktop {
     }
     pub(super) fn request_close(&mut self, index: usize, store: &mut Store, ctx: &Context) {
         let tab = &self.tabs[index];
+        if store.frozen(tab.id, tab.key.as_ref()) {
+            return;
+        }
         let saving = tab
             .key
             .as_ref()
@@ -78,7 +81,7 @@ impl Desktop {
         let c = colors(ui);
         let mut close = None;
         let mut add = false;
-        if self.prompt.is_none() && !Popup::is_any_open(&ctx) {
+        if self.prompt.is_none() && !self.organize.modal() && !Popup::is_any_open(&ctx) {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Shortcut::W)) {
                 close = Some(self.current)
             }
@@ -198,7 +201,7 @@ impl Desktop {
         }
     }
     pub(super) fn confirm(&mut self, ctx: &Context, s: &mut Store) {
-        if self.quit && self.prompt.is_none() {
+        if self.quit && self.prompt.is_none() && !s.working() && !self.organize.modal() {
             let dirty = self.tabs.iter().position(|t| {
                 t.modified(s) || t.key.as_ref().is_some_and(|(p, _)| s.docs[p].saving())
             });
@@ -279,7 +282,7 @@ impl Desktop {
                     if key.is_some() {
                         let label = heading("Save Collection").color(Color32::WHITE);
                         save = ui.add(Button::new(label).fill(style::TEAL)).clicked();
-                    }
+                    }else{save=ui.button("Save Request").clicked();}
                     discard = ui.button(if key.is_some() { "Discard Request Changes" } else { "Discard Request" }).clicked();
                 });
                 cancel |= ui.button("Cancel").clicked();
@@ -296,6 +299,11 @@ impl Desktop {
                 f.discard(id)
             }
             self.remove_tab(index, s, ctx);
+            return;
+        }
+        if save && key.is_none() {
+            self.first_save(index, true, s);
+            ctx.request_repaint();
             return;
         }
         if save

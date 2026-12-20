@@ -189,6 +189,37 @@ def measure():
         for h in windows(p):
             if h != first:
                 u.PostMessageW(h, 16, 0, 0)
+    if "--cycles" in sys.argv:
+        profile_dir = private / "cycles"
+        profile_dir.mkdir()
+        p = launch("packetkite")
+        try:
+            first = wait(p)
+            time.sleep(1)
+            with (out / "cycles.csv").open("w", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["cycle", "loaded_private_ws", "unloaded_private_ws", "unloaded_private_bytes", "settled_private_ws", "handles"])
+                for cycle in range(1, 101):
+                    command("--new-window")
+                    command(files[0])
+                    time.sleep(0.25)
+                    assert len(windows(p)) == 2
+                    loaded = mem(p)[0]
+                    close()
+                    time.sleep(0.18)
+                    assert windows(p) == [first]
+                    unloaded = mem(p)[:2]
+                    settled = ""
+                    if cycle == 1 or cycle % 10 == 0:
+                        time.sleep(2)
+                        settled = mem(p)[0]
+                    handles = t.DWORD()
+                    assert k.GetProcessHandleCount(t.HANDLE(p._handle), c.byref(handles))
+                    writer.writerow([cycle, loaded, *unloaded, settled, handles.value])
+                    stream.flush()
+        finally:
+            assert stop(p) == 0
+        return
     with (out / 'memory.csv').open('w', newline='') as stream:
         writer = csv.writer(stream)
         writer.writerow(['trial', 'case', 'windows', 'private_ws_bytes', 'private_bytes', 'working_set_bytes'])
@@ -239,7 +270,7 @@ if __name__ == "__main__":
             idle()
         else:
             smoke()
-            if "--measure" in sys.argv:
+            if "--measure" in sys.argv or "--cycles" in sys.argv:
                 measure()
     finally:
         session.cleanup()

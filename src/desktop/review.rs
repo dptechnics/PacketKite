@@ -94,14 +94,26 @@ impl Probe {
         let mode = std::env::var("KITE_PROBE").unwrap_or_default();
         let mut temp = None;
         let mut second = false;
-        if matches!(
-            mode.as_str(),
-            "global" | "tabs" | "local" | "close" | "pair" | "missing"
-        ) {
+        if mode.starts_with("edit-")
+            || matches!(
+                mode.as_str(),
+                "global" | "tabs" | "local" | "close" | "pair" | "missing"
+            )
+        {
             ctx.set_theme(egui::Theme::Light);
             let (dir, first) = workspace(&mut app, ctx, &mode);
             temp = dir;
             second = !first;
+        }
+        if matches!(mode.as_str(), "native-create" | "native-save-as") {
+            let dir = tempfile::Builder::new()
+                .prefix("PacketKite-Lab-")
+                .tempdir()
+                .unwrap();
+            app.directory = Some(dir.path().to_owned());
+            let source = (mode == "native-save-as").then(|| dir.path().join("devices.json"));
+            app.chooser(ctx, source, None);
+            temp = Some(dir);
         }
         if mode == "tree" {
             temp = Some(super::exercise::tree(&mut app));
@@ -147,6 +159,46 @@ impl Probe {
             });
             self.first = Some(0);
         }
+        if matches!(self.mode.as_str(), "edit-menu" | "edit-drag")
+            && self.start.elapsed().as_millis() > 250
+        {
+            input.focused = true;
+            let drag = self.mode == "edit-drag";
+            let pos = if drag {
+                egui::pos2(95., 162.)
+            } else {
+                egui::pos2(82., 101.)
+            };
+            let button = if drag {
+                egui::PointerButton::Primary
+            } else {
+                egui::PointerButton::Secondary
+            };
+            if self.first.is_none() {
+                input.events.push(egui::Event::PointerMoved(pos));
+                input.events.push(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed: true,
+                    modifiers: Default::default(),
+                });
+                self.first = Some(0);
+            } else if self.first == Some(0) {
+                if drag {
+                    input
+                        .events
+                        .push(egui::Event::PointerMoved(egui::pos2(100., 256.)))
+                } else {
+                    input.events.push(egui::Event::PointerButton {
+                        pos,
+                        button,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    })
+                }
+                self.first = Some(1);
+            }
+        }
         self.exercise.input(&self.mode, input);
         if matches!(self.mode.as_str(), "launch" | "typing" | "selection") {
             input.focused = true;
@@ -173,6 +225,21 @@ impl Probe {
                 ui.label("Renderer baseline");
             }
             _ => self.app.draw(ui),
+        }
+        if self.mode.starts_with("native-") {
+            if !self.app.organize.modal() {
+                assert!(
+                    self.app.message.is_none() && self.app.shared.lock().unwrap().global.is_empty()
+                );
+                assert_eq!(
+                    std::fs::read_dir(self._temp.as_ref().unwrap().path())
+                        .unwrap()
+                        .count(),
+                    0
+                );
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
         }
         if self.mode == "multi" {
             #[cfg(not(feature = "software"))]
@@ -223,19 +290,21 @@ impl Probe {
                 .run(&self.mode, &ctx, &mut self.app, self.start);
             return;
         }
-        if matches!(
-            self.mode.as_str(),
-            "launch"
-                | "populated"
-                | "conflict"
-                | "selection"
-                | "global"
-                | "tabs"
-                | "local"
-                | "close"
-                | "pair"
-                | "missing"
-        ) {
+        if self.mode.starts_with("edit-")
+            || matches!(
+                self.mode.as_str(),
+                "launch"
+                    | "populated"
+                    | "conflict"
+                    | "selection"
+                    | "global"
+                    | "tabs"
+                    | "local"
+                    | "close"
+                    | "pair"
+                    | "missing"
+            )
+        {
             if self.reported {
                 self.app.closing = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -326,7 +395,14 @@ fn workspace(
             ("Gateway tools", "gateway"),
         ] {
             doc["info"]["name"] = name.into();
-            let path = dir.path().join(format!("{file}.json"));
+            let path = if mode == "edit-hints" && file != "gateway" {
+                let folder = dir.path().join(name);
+                std::fs::create_dir(&folder).unwrap();
+                doc["info"]["name"] = "REST API".into();
+                folder.join("api.json")
+            } else {
+                dir.path().join(format!("{file}.json"))
+            };
             std::fs::write(&path, doc.to_string()).unwrap();
             let entry = catalog::inspect(&path).unwrap();
             if file == "bluecherry" {
@@ -370,6 +446,74 @@ fn workspace(
         } else if first {
             app.launch = Some(super::Command::New);
         }
+    }
+    use super::organize::Dialog;
+    match mode {
+        "edit-save" | "edit-folder" => {
+            app.current = 0;
+            app.tabs[0].draft.url = "http://127.0.0.1:18080/devices/status".into();
+            app.first_save(0, false, &store);
+            if let Some(Dialog::Save { name, parent, .. }) = &mut app.organize.dialog {
+                *name = "Device status".into();
+                if mode == "edit-folder" {
+                    *parent = vec![0, 0]
+                }
+            }
+        }
+        "edit-create" => {
+            let p = temp.as_ref().unwrap().path().join("walter.v2.json");
+            store.submit(
+                ctx,
+                super::operations::Work::Create(p, None, None),
+                super::operations::Target {
+                    window: app.id,
+                    ..Default::default()
+                },
+            );
+        }
+        "edit-delete" => {
+            app.select(&path, 2, &mut store, ctx);
+            store
+                .docs
+                .get_mut(&path)
+                .unwrap()
+                .edits
+                .get_mut(&0)
+                .unwrap()
+                .headers[0]
+                .value = "pending".into();
+            app.organize.dialog = Some(Dialog::Delete(path, vec![0], String::new()));
+        }
+        "edit-external" | "edit-recover" => {
+            store
+                .docs
+                .get_mut(&path)
+                .unwrap()
+                .edits
+                .get_mut(&0)
+                .unwrap()
+                .headers[0]
+                .value = "local-edit".into();
+            let bytes = std::fs::read_to_string(&path)
+                .unwrap()
+                .replace("walter-01", "disk-edit");
+            std::fs::write(&path, bytes).unwrap();
+            if mode == "edit-recover" {
+                app.organize.dialog = Some(Dialog::Resolve(path, None));
+            }
+        }
+        "edit-dark" => {
+            ctx.set_theme(egui::Theme::Dark);
+            let other = store.global[1].path.clone();
+            app.expanded.insert(other.clone());
+            store.docs.insert(
+                other.clone(),
+                Collection::new(Document::open(&other).unwrap()),
+            );
+            app.select(&other, 2, &mut store, ctx);
+            app.select(&path, 4, &mut store, ctx);
+        }
+        _ => {}
     }
     (temp, first)
 }
