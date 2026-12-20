@@ -1,6 +1,7 @@
 # M2a validation follow-up
 
-The supplied offline directory was absent at the time of this run. Its README,
+See the [subsequent offline review](M2A_OFFLINE.md) for compiled-rule results.
+The supplied offline directory was absent at the time of this earlier run. Its README,
 CODEX instructions and checker could not be evaluated. The reported agreement
 on 1,281 variants is background supplied by the owner. It does not establish
 the validity of these outputs.

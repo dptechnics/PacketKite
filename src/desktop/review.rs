@@ -226,6 +226,9 @@ impl Probe {
             }
             _ => self.app.draw(ui),
         }
+        if self.mode.is_empty() {
+            return;
+        }
         if self.mode.starts_with("native-") {
             if !self.app.organize.modal() {
                 assert!(
@@ -516,4 +519,64 @@ fn workspace(
         _ => {}
     }
     (temp, first)
+}
+
+use std::sync::atomic::{AtomicU64, Ordering};
+pub(super) static JOBS: AtomicU64 = AtomicU64::new(0);
+pub(super) static WATCHERS: AtomicU64 = AtomicU64::new(0);
+pub(super) static DIRS: AtomicU64 = AtomicU64::new(0);
+pub(super) struct Active(&'static AtomicU64);
+impl Active {
+    pub(super) fn new(count: &'static AtomicU64) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Opt-in review harness. Emit counts only, outside the UI thread and store lock.
+#[cfg(feature = "software")]
+pub(crate) fn sample(shared: &super::Shared) -> std::io::Result<()> {
+    if std::env::var_os("KITE_COUNTS").is_none() {
+        return Ok(());
+    }
+    let weak = std::sync::Arc::downgrade(shared);
+    std::thread::Builder::new()
+        .name("review counts".into())
+        .spawn(move || {
+            let Ok(mut log) = std::fs::File::create_new("counts.csv") else {
+                return;
+            };
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+                let (views, rows, entries) = {
+                    let Some(store) = weak.upgrade() else { return };
+                    let Ok(s) = store.try_lock() else { continue };
+                    (
+                        s.views.len(),
+                        s.docs.values().map(|d| d.rows.len()).sum::<usize>(),
+                        s.global.len(),
+                    )
+                };
+                let load = |v: &AtomicU64| v.load(Ordering::Relaxed);
+                if writeln!(
+                    log,
+                    "{views},{},{},{},{},{rows},{entries},{}",
+                    packetkite::document::live_documents(),
+                    load(&WATCHERS),
+                    load(&DIRS),
+                    load(&JOBS),
+                    packetkite::transport::preview_bytes()
+                )
+                .is_err()
+                {
+                    return;
+                }
+            }
+        })?;
+    Ok(())
 }

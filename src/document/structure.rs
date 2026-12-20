@@ -603,6 +603,19 @@ mod tests {
         assert_eq!(a.0.entries.len(), 2);
     }
     #[test]
+    fn overwrite_rechecks_confirmed_bytes_after_staging() {
+        let (_dir, a, _) = pair();
+        let confirmed = a.0.source.replace("walter-01", "outside");
+        fs::write(&a.0.path, &confirmed).unwrap();
+        let proposed = a.materialize().unwrap();
+        let staged = stage(&a.0.path, &proposed).unwrap();
+        let newer = confirmed.replace("outside", "second external edit");
+        fs::write(&a.0.path, &newer).unwrap();
+        assert!(replace(staged, &a.0.path, &confirmed).is_err());
+        verify(&a.0.path, &newer).unwrap();
+        assert_eq!(a.materialize().unwrap(), proposed);
+    }
+    #[test]
     fn revision_conflicts_and_recovery() {
         let (dir, a, _) = pair();
         fs::write(&a.0.path, a.0.source.replace("walter-01", "outside")).unwrap();

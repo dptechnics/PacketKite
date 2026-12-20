@@ -794,6 +794,63 @@ async fn shared_delete_counts_cancel_and_commit() {
     assert!(Document::open(&path).unwrap().entries.is_empty());
 }
 #[tokio::test]
+async fn duplicate_name_move_preserves_tab_and_reply_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, b, mut right) = pair(dir.path());
+    let shared = left.shared.clone();
+    let other = Draft {
+        url: "http://127.0.0.1:18080/distinct".into(),
+        ..Draft::default()
+    };
+    let dest = packetkite::document::structure::create(
+        &dir.path().join("target.json"),
+        Some(("List devices", &other)),
+        None,
+    )
+    .unwrap();
+    let target = dest.path.clone();
+    {
+        let mut s = shared.lock().unwrap();
+        s.docs.insert(target.clone(), Collection::new(dest));
+        right.select(&target, 0, &mut s, &b);
+    }
+    left.tabs[1].reply = Some(Err("first window".into()));
+    right.tabs[1].reply = Some(Err("second window".into()));
+    right.tabs[3].reply = Some(Err("original destination".into()));
+    draw(&a, &mut left, vec![]);
+    draw(&b, &mut right, vec![]);
+    assert!(shared.lock().unwrap().submit(
+        &a,
+        Work::Edit(
+            path.clone(),
+            Some(target.clone()),
+            Change::Transfer {
+                from: vec![0, 0, 0],
+                parent: vec![],
+                at: 0,
+                copy: false
+            }
+        ),
+        Target::default()
+    ));
+    settle(&a, &mut left).await;
+    draw(&b, &mut right, vec![]);
+    for (tab, index, reply) in [
+        (&left.tabs[1], 0, "first window"),
+        (&right.tabs[1], 0, "second window"),
+        (&right.tabs[3], 1, "original destination"),
+    ] {
+        assert_eq!(tab.key, Some((target.clone(), index)));
+        assert!(matches!(&tab.reply,Some(Err(message)) if message==reply));
+    }
+    assert_eq!(right.tabs[2].key, Some((path, 0)));
+    let saved = Document::open(&target).unwrap();
+    assert_eq!(saved.entries.len(), 2);
+    assert_eq!(saved.entries[0].name, saved.entries[1].name);
+    assert_eq!(saved.entries[0].draft.headers[0].value, "shared");
+    assert_eq!(saved.entries[1].draft, other);
+}
+#[tokio::test]
 async fn scheduled_edits_survive_transfer_and_queued_saves() {
     let dir = tempfile::tempdir().unwrap();
     let (path, a, mut left, b, mut right) = pair(dir.path());
@@ -952,7 +1009,9 @@ async fn read_only_delete_retains_jobs_and_removal_preserves_local_membership() 
     );
     shared.lock().unwrap().docs.get_mut(&path).unwrap().save(&a);
     finish_write(&a, &mut left, &path).await;
-    assert_eq!(Document::open(&path).unwrap().entries.len(), 2);
+    let saved = Document::open(&path).unwrap();
+    assert_eq!(saved.entries.len(), 2);
+    assert_eq!(saved.entries[0].draft.headers[0].value, "shared");
 }
 #[tokio::test]
 async fn new_collection_first_save_and_close_without_replaying() {

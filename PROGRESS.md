@@ -2,11 +2,12 @@
 
 Follow DESIGN.md §7. M1b approved and merged. Stop after the M2a review checkpoint.
 
-[M2a validation follow-up](measurements/M2A_VALIDATION.md) covers the verified
-indentation fix, ten byte-exact round trips, shared document release and 300
-Windows memory cycles. The rebuilt software release passed the isolated
-five-window smoke check. The offline package was absent, so its checklist
-and schema checks remain pending.
+[M2a offline review](measurements/M2A_OFFLINE.md) · 20 positive and three
+negative compiled-rule checks passed. Software passed 48 tests and glow 47.
+In three fresh 100-cycle runs all documents and sidebar rows were released.
+Settled private commit increased across the runs. Memory attribution and
+direct original-schema validation remain open. See also the
+[earlier byte-preservation fix and 300-cycle baseline](measurements/M2A_VALIDATION.md).
 
 - [x] M0 Native shell and TLS path, Windows review build
 - [x] M1 Postman file test, Windows review build

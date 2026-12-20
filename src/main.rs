@@ -139,7 +139,11 @@ fn run() -> Result<()> {
         viewport,
     };
     #[cfg(feature = "software")]
-    software::run(session, command)?;
+    {
+        #[cfg(feature = "review")]
+        desktop::review::sample(&session.shared)?;
+        software::run(session, command)?;
+    }
     #[cfg(all(feature = "glow", not(feature = "software")))]
     glow::run(session, command)?;
     Ok(())

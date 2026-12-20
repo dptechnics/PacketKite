@@ -28,7 +28,11 @@ impl<T: Send + 'static> Job<T> {
     fn spawn(ctx: &egui::Context, work: impl Future<Output = T> + Send + 'static) -> Self {
         let ctx = ctx.clone();
         let (tx, result) = sync_channel(1);
+        #[cfg(feature = "review")]
+        let counter = review::Active::new(&review::JOBS);
         let task = tokio::spawn(async move {
+            #[cfg(feature = "review")]
+            let _counter = counter;
             let _ = tx.send(work.await);
             ctx.request_repaint();
         });

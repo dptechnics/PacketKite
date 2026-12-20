@@ -93,6 +93,24 @@ def mem(p):
         raise OSError(c.WinError())
     return (a[10], a[9], a[2])
 
+def private_regions(p):
+    """Group committed MEM_PRIVATE regions by allocation base in our Win64 test child."""
+    blocks = {}
+    address = 0
+    # Win64 MEMORY_BASIC_INFORMATION layout. No contents or addresses are logged.
+    info = (c.c_uint64 * 6)()
+    while k.VirtualQueryEx(t.HANDLE(p._handle), c.c_void_p(address),
+                           c.byref(info), c.sizeof(info)):
+        base, allocation, _, size, flags, kind = info
+        if flags & 0xffffffff == 0x1000 and kind & 0xffffffff == 0x20000:
+            blocks[allocation] = blocks.get(allocation, 0) + size
+        address = base + size
+    if k.GetLastError() != 87 or not blocks:
+        raise OSError(c.WinError())
+    large = sorted(n for n in blocks.values() if n >= 1048576)
+    return [len(blocks), sum(blocks.values()) - sum(large), " ".join(map(str, large))]
+
+
 def cpu(p):
     a = [c.c_ulonglong() for _ in range(4)]
     k.GetProcessTimes(t.HANDLE(int(p._handle)), *(c.byref(x) for x in a))
@@ -189,6 +207,62 @@ def measure():
         for h in windows(p):
             if h != first:
                 u.PostMessageW(h, 16, 0, 0)
+    if "--stability" in sys.argv:
+        trial = int(sys.argv[-1])
+        log = private / "counts.csv"
+
+        def drained(loaded):
+            deadline = time.monotonic() + 10
+            start = log.stat().st_size if log.exists() else 0
+            while time.monotonic() < deadline:
+                time.sleep(0.06)
+                if not log.exists():
+                    continue
+                with log.open('rb') as f:
+                    f.seek(start)
+                    lines = f.read().split(b'\n')[:-1]
+                if len(lines) < 3:
+                    continue
+                last = lines[-3:]
+                if len(set(last)) == 1:
+                    row = list(map(int, last[-1].split(b',')))
+                    if row[0] == 1 + loaded and row[4] == 0 and row[3] == loaded:
+                        return row
+            raise RuntimeError(("workers did not settle", log.read_bytes()[-200:] if log.exists() else None))
+
+        p = launch("packetkite", KITE_COUNTS="1")
+        try:
+            first = wait(p)
+            time.sleep(1)
+            assert dims(first) == (1280, 800), dims(first)
+            profile = "--regions" in sys.argv
+            name = "regions" if profile else "stability"
+            with (out / f"{name}{trial}.csv").open("w", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["cycle", "phase", "private_ws", "private_bytes", "handles",
+                                 "views", "documents", "watchers", "directories", "jobs",
+                                 "cached_rows", "global_refs", "preview_bytes"] +
+                                (["allocations", "small_bytes", "large_bytes"] if profile else []))
+                for cycle in range(1, 101):
+                    command("--new-window")
+                    command(files[0])
+                    for loaded in (1, 0):
+                        if not loaded:
+                            close()
+                            time.sleep(0.18 if profile else 1)
+                        else:
+                            time.sleep(0.25)
+                        counts = drained(loaded)
+                        handles = t.DWORD()
+                        assert k.GetProcessHandleCount(t.HANDLE(p._handle), c.byref(handles))
+                        assert len(windows(p)) == loaded + 1 and first in windows(p)
+                        assert all(dims(h) == (1280, 800) for h in windows(p))
+                        writer.writerow([cycle, "loaded" if loaded else "settled", *mem(p)[:2],
+                                         handles.value, *counts, *(private_regions(p) if profile else [])])
+                        stream.flush()
+        finally:
+            assert stop(p) == 0
+        return
     if "--cycles" in sys.argv:
         profile_dir = private / "cycles"
         profile_dir.mkdir()
@@ -275,7 +349,10 @@ def idle():
 
 if __name__ == "__main__":
     try:
-        if "--idle" in sys.argv:
+        if "--stability" in sys.argv:
+            root = Path(".local/stability").resolve()
+            measure()
+        elif "--idle" in sys.argv:
             idle()
         else:
             smoke()

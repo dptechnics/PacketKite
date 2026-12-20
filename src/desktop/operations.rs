@@ -496,6 +496,8 @@ impl Monitor {
                 else {
                     return;
                 };
+                #[cfg(feature = "review")]
+                let _watcher = review::Active::new(&review::WATCHERS);
                 let mut active = HashSet::<PathBuf>::new();
                 for files in recv {
                     if let Ok(mut set) = names.lock() {
@@ -517,6 +519,8 @@ impl Monitor {
                     if !dirs.is_empty() {
                         ready();
                     }
+                    #[cfg(feature = "review")]
+                    review::DIRS.store(dirs.len() as u64, Ordering::Relaxed);
                     active = dirs;
                 }
             });

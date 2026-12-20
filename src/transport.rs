@@ -21,6 +21,12 @@ use tokio_rustls::TlsConnector;
 pub const PREVIEW: usize = 512 * 1024;
 static CACHE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8 * 1024 * 1024);
 
+/// Preview cache capacity held by active or completed exchanges.
+#[cfg(feature = "review")]
+pub fn preview_bytes() -> usize {
+    8 * 1024 * 1024 - CACHE.available_permits()
+}
+
 /// Charge retained capacity in geometric steps. If full, keep the prefix and
 /// continue draining the wire. Permits follow the reply, including cancellation.
 #[derive(Debug, Default)]

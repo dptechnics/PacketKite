@@ -35,7 +35,25 @@ impl Entry {
         self.method.is_some()
     }
 }
+#[cfg(feature = "review")]
+static LIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "review")]
+struct Lifetime;
+#[cfg(feature = "review")]
+impl Drop for Lifetime {
+    fn drop(&mut self) {
+        LIVE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+/// Number of parsed revisions still alive, including worker snapshots.
+#[cfg(feature = "review")]
+pub fn live_documents() -> usize {
+    LIVE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct Document {
+    #[cfg(feature = "review")]
+    _lifetime: Lifetime,
     pub path: PathBuf,
     pub name: String,
     pub tree: Vec<Item>,
@@ -243,6 +261,11 @@ impl Document {
         let mut entries = vec![];
         let tree = walk(&root, Policy::default(), &mut entries)?;
         Ok(Self {
+            #[cfg(feature = "review")]
+            _lifetime: {
+                LIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Lifetime
+            },
             path: path.to_owned(),
             name,
             tree,
