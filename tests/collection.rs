@@ -43,6 +43,42 @@ fn nested_noop_and_precise_patch() {
     assert!(next.entries[1].scripts);
 }
 #[test]
+fn repeated_subtree_round_trips_restore_both_files_byte_for_byte() {
+    use packetkite::document::structure::{Change, Snapshot, commit, create};
+    use std::sync::Arc;
+
+    let (temp, source) = fixture();
+    let target = temp.path().join("Destination Δ.json");
+    create(&target, None, None).unwrap();
+    let empty = fs::read(&target).unwrap();
+    let reopen =
+        |path: &std::path::Path| Snapshot(Arc::new(Document::open(path).unwrap()), Edits::new());
+    let transfer = Change::Transfer {
+        from: vec![0],
+        parent: vec![],
+        at: 0,
+        copy: false,
+    };
+    for pass in 0..10 {
+        let mut current = reopen(&source.path);
+        if pass == 0 {
+            let mut draft = source.entries[0].draft.clone();
+            draft.headers[0].value = "walter-02".into();
+            current.1.insert(0, draft);
+        }
+        commit(&current, Some(&reopen(&target)), &transfer).unwrap();
+        assert!(reopen(&source.path).0.entries.is_empty());
+        let moved = reopen(&target);
+        assert_eq!(moved.0.entries.len(), 2);
+        assert_eq!(moved.0.entries[0].draft.headers[0].value, "walter-02");
+        assert!(moved.0.entries[1].scripts);
+        commit(&moved, Some(&reopen(&source.path)), &transfer).unwrap();
+        assert_eq!(fs::read(&source.path).unwrap(), EXPECTED.as_bytes());
+        assert_eq!(fs::read(&target).unwrap(), empty);
+    }
+}
+
+#[test]
 fn missing_and_changed_files_survive() {
     let (_temp, doc) = fixture();
     let mut draft = doc.entries[0].draft.clone();

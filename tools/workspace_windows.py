@@ -196,10 +196,15 @@ def measure():
         try:
             first = wait(p)
             time.sleep(1)
-            with (out / "cycles.csv").open("w", newline="") as stream:
+            extended = "--extended" in sys.argv
+            filename = "baseline300.csv" if extended else "cycles.csv"
+            with (out / filename).open("w", newline="") as stream:
                 writer = csv.writer(stream)
-                writer.writerow(["cycle", "loaded_private_ws", "unloaded_private_ws", "unloaded_private_bytes", "settled_private_ws", "handles"])
-                for cycle in range(1, 101):
+                fields = ["cycle", "loaded_private_ws", "unloaded_private_ws", "unloaded_private_bytes", "settled_private_ws", "handles"]
+                if extended:
+                    fields.extend(["settled_private_bytes", "gdi", "user"])
+                writer.writerow(fields)
+                for cycle in range(1, 301 if extended else 101):
                     command("--new-window")
                     command(files[0])
                     time.sleep(0.25)
@@ -209,13 +214,17 @@ def measure():
                     time.sleep(0.18)
                     assert windows(p) == [first]
                     unloaded = mem(p)[:2]
-                    settled = ""
+                    settled = commit = ""
                     if cycle == 1 or cycle % 10 == 0:
                         time.sleep(2)
-                        settled = mem(p)[0]
+                        settled, commit = mem(p)[:2]
                     handles = t.DWORD()
-                    assert k.GetProcessHandleCount(t.HANDLE(p._handle), c.byref(handles))
-                    writer.writerow([cycle, loaded, *unloaded, settled, handles.value])
+                    process = t.HANDLE(p._handle)
+                    assert k.GetProcessHandleCount(process, c.byref(handles))
+                    row = [cycle, loaded, *unloaded, settled, handles.value]
+                    if extended:
+                        row.extend([commit, u.GetGuiResources(process, 0), u.GetGuiResources(process, 1)])
+                    writer.writerow(row)
                     stream.flush()
         finally:
             assert stop(p) == 0

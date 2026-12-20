@@ -311,6 +311,41 @@ fn pair(dir: &Path) -> (PathBuf, Context, Desktop, Context, Desktop) {
         .value = "shared".into();
     (path, a, left, b, right)
 }
+#[tokio::test]
+async fn last_clean_view_releases_document_while_global_reference_survives() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, b, mut right) = pair(dir.path());
+    let shared = left.shared.clone();
+    let mut idle = Desktop::new(shared.clone());
+    let ctx = Context::default();
+    style::setup(&ctx);
+    draw(&ctx, &mut idle, vec![]);
+    let weak = {
+        let mut store = shared.lock().unwrap();
+        let collection = store.docs.get_mut(&path).unwrap();
+        collection.edits.get_mut(&0).unwrap().headers[0].value = "walter-01".into();
+        assert!(!collection.dirty());
+        std::sync::Arc::downgrade(&collection.doc)
+    };
+    draw(&a, &mut left, vec![]);
+    draw(&b, &mut right, vec![]);
+    drop(left);
+    assert!(weak.upgrade().is_some());
+    drop(right);
+    for _ in 0..100 {
+        draw(&ctx, &mut idle, vec![]);
+        if weak.upgrade().is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let store = shared.lock().unwrap();
+    assert_eq!(store.views.len(), 1);
+    assert_eq!(store.global[0].path, path);
+    assert!(store.docs.is_empty());
+    assert!(weak.upgrade().is_none());
+}
+
 async fn finish_write(ctx: &Context, app: &mut Desktop, path: &Path) {
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         loop {

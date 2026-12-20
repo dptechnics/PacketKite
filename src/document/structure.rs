@@ -114,7 +114,17 @@ fn insert(text: &mut String, parent: &[usize], index: usize, raw: &str) -> Resul
     } else if let Some(last) = a.items.last() {
         (last.span.end, format!(",{raw}"))
     } else {
-        (a.span.start + 1, raw.to_owned())
+        // Removing the only item leaves its indentation and the closing line.
+        // Reuse that space when filling the array again, including CRLF files.
+        let start = a.span.start + 1;
+        let gap = &text[start..a.span.end - 1];
+        let pos = match gap.rsplit_once('\n') {
+            Some((prefix, _)) if prefix.contains('\n') => {
+                start + prefix.trim_end_matches('\r').len()
+            }
+            _ => start,
+        };
+        (pos, raw.to_owned())
     };
     if text.len() + item.len() > MAX_SOURCE as usize {
         return Err("Collection exceeds 32 MiB".into());
