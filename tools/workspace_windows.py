@@ -184,6 +184,9 @@ def measure():
                 request = dict(method="GET", url=f"http://127.0.0.1:18080/{j}", description="x" * 1900)
                 items.append(dict(name=f"Request {j}", request=request))
             doc["item"].append(dict(name=f"Folder {group}", item=items))
+        if "--m2c" in sys.argv and "--stability" in sys.argv:
+            doc.update(variable=[dict(key="api_token", value="")], packetkite=dict(version=1, askOnUse=["api_token"]),
+                       auth=dict(type="bearer", bearer=[dict(key="token",value="{{api_token}}",type="string")]))
         doc["info"]["name"] = f"Laboratory {i}"
         doc["info"]["description"] = ""
         doc["info"]["description"] = "x" * (2097152 - len(json.dumps(doc)))
@@ -364,7 +367,7 @@ def idle():
 if __name__ == "__main__":
     try:
         if "--stability" in sys.argv:
-            root = Path(".local/m2b" if "--m2b" in sys.argv else ".local/stability").resolve()
+            root = Path(".local/m2c" if "--m2c" in sys.argv else ".local/m2b" if "--m2b" in sys.argv else ".local/stability").resolve()
             measure()
         elif "--idle" in sys.argv:
             idle()

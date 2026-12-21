@@ -69,6 +69,7 @@ pub(super) fn rows(items: &[Item]) -> Vec<Row> {
 
 enum Action {
     Settings(PathBuf),
+    FolderSettings(PathBuf, Address),
     NewCollection,
     Begin(PathBuf, Address, Option<bool>, String),
     Change(Work),
@@ -167,11 +168,12 @@ impl Desktop {
                             ui.close()
                         }
                         let tab = &self.tabs[self.current];
-                        if tab.settings.is_none()
-                            && tab.pending.is_none()
-                            && ui.button("Save").clicked()
-                        {
-                            if let Some((p, _)) = &tab.key {
+                        if tab.pending.is_none() && ui.button("Save").clicked() {
+                            if let Some(p) = tab
+                                .settings
+                                .as_ref()
+                                .or_else(|| tab.key.as_ref().map(|k| &k.0))
+                            {
                                 if let Some(f) = s.docs.get_mut(p) {
                                     f.save(&ctx)
                                 }
@@ -218,6 +220,15 @@ impl Desktop {
                         ui.selectable_value(&mut self.session.layout.side, true, "Side by side");
                     });
                     ui.menu_button("Tools", |ui| {
+                        if ui.button("Session privacy…").clicked() {
+                            self.session.privacy = true;
+                            ui.close()
+                        }
+                        if ui.button("Clear saved session data…").clicked() {
+                            self.session.privacy = true;
+                            self.session.clearing = true;
+                            ui.close()
+                        }
                         if ui.button("Check for external file changes").clicked() {
                             s.rescan();
                             ctx.request_repaint();
@@ -634,6 +645,11 @@ impl Desktop {
             });
         self.session.layout.width = panel.response.rect.width();
         match action {
+            Some(Action::FolderSettings(path, at)) => {
+                self.settings(path);
+                self.tabs[self.current].panel.folder(at);
+                ctx.request_repaint()
+            }
             Some(Action::Settings(path)) => {
                 self.settings(path);
                 ctx.request_repaint()
@@ -810,6 +826,10 @@ fn tree(
             org.selected = Some((path.clone(), row.at.clone(), row.name(file).into()));
         }
         response.context_menu(|ui| {
+            if row.request().is_none() && ui.button("Folder authentication…").clicked() {
+                clicked = Some(Action::FolderSettings(path.clone(), row.at.clone()));
+                ui.close();
+            }
             menu_items(
                 ui,
                 &mut clicked,

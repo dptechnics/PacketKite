@@ -15,6 +15,12 @@ pub struct Header {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct Draft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Box<crate::document::profile::Auth>>,
+    #[serde(default)]
+    pub bypass: bool,
+    #[serde(default)]
+    pub redirects: bool,
     pub method: String,
     pub url: String,
     pub headers: Vec<Header>,
@@ -29,6 +35,9 @@ pub struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            auth: None,
+            bypass: false,
+            redirects: false,
             method: "GET".into(),
             url: String::new(),
             headers: vec![],
@@ -51,11 +60,18 @@ pub struct Param {
 }
 
 /// Validated HTTP request, without any references into the editor.
-pub struct Plan(pub(crate) Request<Empty<Bytes>>);
+pub struct Plan(
+    pub(crate) Request<Empty<Bytes>>,
+    pub(crate) crate::access::Options,
+);
 
 impl Draft {
     /// Reject unsupported semantics before scheduling either network or save.
     pub fn plan(&self) -> Result<Plan, String> {
+        if self.auth.is_some() {
+            return crate::access::Operation::prepare(self, &Default::default(), &[])?
+                .finish(&Default::default(), None);
+        }
         let method: Method = self.method.parse().map_err(|_| "Invalid HTTP method")?;
         if method == Method::CONNECT {
             return Err("CONNECT tunnels are unsupported".into());
@@ -125,7 +141,15 @@ impl Draft {
         builder
             .uri(uri)
             .body(Empty::new())
-            .map(Plan)
+            .map(|req| {
+                Plan(
+                    req,
+                    crate::access::Options {
+                        redirects: self.redirects,
+                        ..Default::default()
+                    },
+                )
+            })
             .map_err(|e| e.to_string())
     }
 }
@@ -268,7 +292,10 @@ impl PartialEq for Param {
 }
 impl PartialEq for Draft {
     fn eq(&self, b: &Self) -> bool {
-        self.method == b.method
+        self.auth == b.auth
+            && self.bypass == b.bypass
+            && self.redirects == b.redirects
+            && self.method == b.method
             && self.url == b.url
             && self.headers == b.headers
             && self.params == b.params

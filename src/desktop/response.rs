@@ -116,6 +116,13 @@ impl Tab {
         if let Some(error) = &r.interrupted {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        if r.omitted {
+            ui.weak("Previous result · Headers and body omitted for privacy");
+            return;
+        }
+        if r.sensitive {
+            ui.weak("Private result · Only status and timing will be restored");
+        }
         ui.horizontal_wrapped(|ui| {
             if self.previous.is_some() {
                 ui.colored_label(c.accent, "Previous result")

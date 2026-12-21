@@ -19,6 +19,9 @@ pub(super) struct Binding {
 }
 #[derive(Default)]
 pub(crate) struct Store {
+    pub(super) vault: super::vault::Vault,
+    jars: HashMap<PathBuf, packetkite::access::SharedJar>,
+    pub(super) privacy: super::session::Privacy,
     pub(super) writer_session: super::session::Writer,
     pub(super) ops: super::operations::Operations,
     pub(super) global: Vec<Reference>,
@@ -37,6 +40,7 @@ pub(crate) struct Store {
 impl Store {
     pub(crate) fn init(&mut self, ctx: &Context, theme: crate::Theme) {
         self.appearance.attach(ctx, theme);
+        self.privacy.load(ctx);
         self.preference = Some(ctx.options(|o| o.theme_preference));
         match super::appearance::config_path() {
             Ok(path) => {
@@ -201,6 +205,10 @@ impl Store {
             changed |= revision != f.generation;
         }
         self.operations(ctx);
+        for (path, file) in &mut self.docs {
+            file.vault = self.vault.clone();
+            file.jar = self.jars.entry(path.clone()).or_default().clone();
+        }
         if changed {
             self.collect();
             self.wake()

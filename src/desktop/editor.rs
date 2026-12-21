@@ -11,6 +11,7 @@ pub(super) fn editor(
     focus: bool,
     busy: bool,
     entry: Option<&Entry>,
+    profile: Option<&packetkite::document::profile::Profile>,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let c = colors(ui);
@@ -162,7 +163,17 @@ pub(super) fn editor(
     );
     #[cfg(not(feature = "review"))]
     let initial = false;
-    let mut params = ui.data(|d| d.get_temp::<bool>(section).unwrap_or(initial));
+    let mut page = ui.data(|d| d.get_temp::<u8>(section).unwrap_or(u8::from(initial)));
+    #[cfg(feature = "review")]
+    if matches!(
+        std::env::var("KITE_SCENE").as_deref(),
+        Ok("override" | "api-key" | "masked" | "authenticated" | "access-dark")
+    ) {
+        page = 2
+    }
+    let empty = Default::default();
+    let profile = profile.unwrap_or(&empty);
+    let at = entry.map_or(&[][..], |e| e.folder.as_slice());
     let mut add = false;
     let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
     let mut bar = ui.new_child(
@@ -170,37 +181,38 @@ pub(super) fn editor(
             .max_rect(title)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    bar.selectable_value(
-        &mut params,
-        true,
-        format!("Parameters  {}", draft.params.len()),
-    );
-    bar.selectable_value(
-        &mut params,
-        false,
-        format!("Headers  {}", draft.headers.len()),
-    );
-    ui.data_mut(|d| d.insert_temp(section, params));
+    bar.selectable_value(&mut page, 1, format!("Parameters  {}", draft.params.len()));
+    bar.selectable_value(&mut page, 0, format!("Headers  {}", draft.headers.len()));
+    bar.selectable_value(&mut page, 2, "Authorization");
+    ui.data_mut(|d| d.insert_temp(section, page));
+    let params = page == 1;
     let fixed = if params {
         readonly
     } else {
         entry.is_some_and(|e| !e.header_editable)
     };
-    bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
-        add = ui
-            .add_enabled(
-                !fixed,
-                Button::new(
-                    RichText::new(if params { "+  Parameter" } else { "+  Header" })
-                        .color(c.accent),
+    if page != 2 {
+        bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            add = ui
+                .add_enabled(
+                    !fixed,
+                    Button::new(
+                        RichText::new(if params { "+  Parameter" } else { "+  Header" })
+                            .color(c.accent),
+                    )
+                    .frame(false),
                 )
-                .frame(false),
-            )
-            .clicked();
-    });
+                .clicked();
+        });
+    }
     rule(ui, title);
     ui.add_space(4.);
-    if params {
+    super::auth_ui::hints(ui, draft, profile, at);
+    if page == 2 {
+        ScrollArea::vertical().id_salt("auth").show(ui, |ui| {
+            changed |= super::auth_ui::request(ui, draft, profile, at);
+        });
+    } else if params {
         ui.add_enabled_ui(!fixed, |ui| {
             if parameters(ui, draft, add) {
                 draft.rebuild_url();

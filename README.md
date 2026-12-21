@@ -1,6 +1,6 @@
 # PacketKite
 
-Native HTTP client for Windows, Linux and macOS. M2b session and editor review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
+Native HTTP client for Windows, Linux and macOS. M2c authentication, variables and cookies review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
 
 ## Appearance
 
@@ -84,6 +84,41 @@ object. A shorthand request that cannot represent the edit reports a save
 error. If raw and structured URLs disagree, choose the intended source before
 sending or saving a URL change. Unrelated edits leave the URL intact.
 
+## Variables, authentication and cookies
+
+Open Collection settings → Variables to add an enabled variable. Reference
+it as `{{site}}` in the URL, parameters, headers or authentication fields.
+Save with Ctrl+S or Save collection. Other windows see pending edits
+immediately. Renaming a variable requires updating its references.
+
+Ordinary values and explicit literals are plaintext. For secrets, tick
+**Ask on use** and save. PacketKite writes an empty variable plus a version 1
+`packetkite.askOnUse` instruction. Other Postman readers may ignore the
+instruction. Check the destination in the Send dialog before continuing.
+Answers last until exit by default. Choose **Always remember on this device**
+per answer for Windows Credential Manager, macOS Keychain or Linux Secret
+Service. Linux builds require the D-Bus development files and a running
+Secret Service for permanent storage. If unavailable, use memory only.
+Use **Forget** before renaming, deleting or replacing a variable or file.
+Moving or copying a file changes the lookup path. Reusing the same path,
+variable and origin can reuse an answer. Review imported changes first.
+
+Choose the collection or a folder under Authentication → Scope. A request
+can override the nearest setting under Authorization. No Auth stops
+inheritance and still allows cookies. Basic, Bearer, API Key and Digest
+support templates. Temporary requests use their own explicit settings.
+Use HTTPS. Query API keys may appear in server and proxy logs.
+Redirects default to off. Follow redirects allows up to five GET or HEAD
+hops. Review blocked redirects manually, especially for credentialed sends.
+
+Collection settings → Cookies shows the shared in-memory jar. Hold to
+reveal a value, remove entries individually or clear the jar. Disabling it
+pauses sending and receiving. Bypass cookies applies to one request.
+Explicit Cookie headers are separate. Remove conflicting headers or
+disable the corresponding automatic mechanism. All jars expire at exit.
+
+See the [Windows validation report and screenshots](measurements/ACCESS.md).
+
 ## Sessions and privacy
 
 Launch without arguments after a normal quit to restore the main editor.
@@ -101,6 +136,15 @@ remain on disk. Runtime cookie and authorization response headers are
 redacted. Restart never sends a request or reconstructs authentication state.
 A previous result can predate the current edits. Missing or ambiguous
 requests need manual selection. An unavailable preview does not block editing.
+
+Tools → Session privacy → **Restore previous responses** controls future
+response saves independently of open tabs and drafts. Protected exchanges,
+cookie traffic and likely login or token results retain status information
+with an omission notice. Unknown formats and unexpected secrets can escape
+detection. Disable response saving for sensitive work. Confirm **Clear saved
+session data** to remove the previous manifest and previews now. Open drafts
+remain available and can be saved on the next quit. Collection files,
+remembered credentials and the response preference remain intact.
 
 With all windows closed, remove the session directory to forget tabs and
 previews. This also removes unsaved temporary requests. Global and appearance
@@ -158,6 +202,6 @@ See [M2a results and screenshots](measurements/EDITING.md).
 
 ## Review scope
 
-Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each in 8 KiB pages within a shared 8 MiB budget. No body export, Logbook or automatic redirects.
+Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each in 8 KiB pages within a shared 8 MiB budget. No body export or Logbook.
 
 [Measurements and captures](measurements/README.md) · [Architecture](ARCHITECTURE.md) · [Milestones](PROGRESS.md)

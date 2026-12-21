@@ -98,10 +98,16 @@ fn named(name: &str, draft: Option<&Draft>) -> Result<String> {
         .map(|h| serde_json::json!({"key":h.key,"value":h.value,"disabled":h.disabled}))
         .collect::<Vec<_>>();
     let url: serde_json::Value = serde_json::from_str(&url::render("", d)?).map_err(err)?;
-    Ok(
-        serde_json::json!({"name":name,"request":{"method":d.method,"url":url,"header":headers}})
-            .to_string(),
-    )
+    let mut item =
+        serde_json::json!({"name":name,"request":{"method":d.method,"url":url,"header":headers}});
+    if let Some(a) = &d.auth {
+        item["request"]["auth"] = serde_json::from_str(&a.render(None)?).map_err(err)?
+    }
+    if d.bypass || d.redirects {
+        item["request"]["protocolProfileBehavior"] =
+            serde_json::json!({"disableCookies":d.bypass,"followRedirects":d.redirects});
+    }
+    Ok(item.to_string())
 }
 fn insert(text: &mut String, parent: &[usize], index: usize, raw: &str) -> Result<usize> {
     let root = Node::parse(text)?;

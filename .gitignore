@@ -23,8 +23,11 @@ target/
 !/measurements/software/
 !/measurements/workspace/
 !/measurements/editing/
+!/measurements/access/
 !/measurements/session/
 /measurements/*/*
+!/measurements/access/*.png
+!/measurements/access/*.csv
 !/measurements/session/*.png
 !/measurements/session/*.csv
 !/measurements/editing/*.png

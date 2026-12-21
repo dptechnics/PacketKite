@@ -5,6 +5,7 @@ mod find;
 mod response;
 mod settings;
 pub mod style;
+mod vault;
 use packetkite::{
     request::Draft,
     transport::{self, Reply},
@@ -13,6 +14,7 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use style::{PAD, colors, heading};
 use tokio::task::JoinHandle;
 
+mod auth_ui;
 mod collection;
 #[cfg(feature = "review")]
 mod exercise;
@@ -87,6 +89,8 @@ fn done<T>(job: &mut Option<Job<T>>) -> Option<T> {
 #[derive(Default)]
 struct Tab {
     id: u64,
+    inbox: Option<vault::Inbox>,
+    prompt: Option<vault::Prompt>,
     key: Option<RequestKey>,
     trail: String,
     draft: Draft,
@@ -96,6 +100,7 @@ struct Tab {
     reading: Option<Job<Result<std::sync::Arc<Reply>, String>>>,
     pending: Option<session::Link>,
     settings: Option<PathBuf>,
+    panel: settings::PanelState,
     unavailable: bool,
     headers: bool,
     page: usize,
@@ -118,11 +123,11 @@ impl Tab {
         self.headers = false;
         let plan = match target.as_mut() {
             Some((f, id)) => f.plan(*id, self.skip_scripts),
-            None => self.draft.plan(),
+            None => packetkite::access::Operation::prepare(&self.draft, &Default::default(), &[]),
         };
         match plan {
             Ok(plan) => {
-                self.active = Some(Job::spawn(ctx, transport::send(plan)));
+                self.start_access(ctx, plan, target.as_ref().map(|(f, _)| &**f));
                 if let Some((f, _)) = target {
                     f.save(ctx)
                 }
@@ -177,7 +182,7 @@ impl Tab {
                 ui.label(heading("New request"));
                 ui.add_space(4.);
                 let (send, save, _) =
-                    editor::editor(ui, &mut self.draft, !self.started, busy, None);
+                    editor::editor(ui, &mut self.draft, !self.started, busy, None, None);
                 self.save_as = save
                     || (!popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)));
                 send
@@ -434,10 +439,19 @@ impl Desktop {
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.closing {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.quit = !store.working() && !self.organize.modal();
+            self.quit = !self.session.privacy
+                && !self.tabs.iter().any(|t| t.prompt.is_some())
+                && !store.working()
+                && !self.organize.modal();
         }
         let c = colors(ui);
-        let had_popup = Popup::is_any_open(&ctx)
+        let asking = self.tabs.iter_mut().any(|t| t.ask(&ctx));
+        if asking {
+            ui.disable();
+        }
+        let had_popup = asking
+            || self.session.privacy
+            || Popup::is_any_open(&ctx)
             || self.about
             || self.prompt.is_some()
             || self.organize.modal()
@@ -475,7 +489,17 @@ impl Desktop {
                     ui.separator();
                     ui.label("Direct connection");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label("Redirects off");
+                        let t = &self.tabs[self.current];
+                        let d = t
+                            .key
+                            .as_ref()
+                            .and_then(|(p, id)| store.docs.get(p)?.edits.get(id))
+                            .unwrap_or(&t.draft);
+                        ui.label(if d.redirects {
+                            "Follow redirects"
+                        } else {
+                            "Redirects off"
+                        });
                     });
                 });
             });
@@ -514,7 +538,9 @@ impl Desktop {
             self.sidebar(ui, &mut store);
         }
         self.tab_bar(ui, &mut store);
-        self.confirm(&ctx, &mut store);
+        if !asking {
+            self.confirm(&ctx, &mut store);
+        }
         let modal = had_popup
             || self.prompt.is_some()
             || self.organize.modal()
@@ -529,12 +555,12 @@ impl Desktop {
             if let Some(path) = tab.settings.as_ref().or_else(||tab.pending.as_ref().map(|l|&l.path)) {
                 let show_settings = tab.settings.is_some();
                 CentralPanel::default().frame(style::frame(c.paper,24,20)).show(ui,|ui|{
-                    if show_settings && let Some(file)=store.docs.get(path) {
-                        if settings::show(ui, path, file, &store.global, &self.local) {
+                    if show_settings && store.docs.contains_key(path) {
+                        if tab.panel.show(ui,path,&mut store,&self.local) {
                             self.expanded.insert(path.clone());
                             self.hidden=false;
                             self.local_active = !store.global.iter().any(|e|e.path==*path);
-                            self.organize.rename(path.clone(),vec![],file.doc.name.clone());
+                            self.organize.rename(path.clone(),vec![],store.docs[path].doc.name.clone());
                             ctx.request_repaint();
                         }
                     } else if store.loading(path) || !tab.unavailable {
@@ -576,13 +602,14 @@ impl Desktop {
                 self.session.timing = false;
                 let reads = session::READS.load(Ordering::Relaxed);
                 let documents = store.docs.len();
+                let lookups = vault::LOOKUPS.load(Ordering::Relaxed);
                 if let Some(dir) = self.session.root.clone() {
                     tokio::task::spawn_blocking(move || {
                         use std::io::Write;
                         if let Ok(mut f) =
                             std::fs::File::create_new(dir.with_file_name("startup.csv"))
                         {
-                            let _ = writeln!(f, "{first},{now},{reads},{documents}");
+                            let _ = writeln!(f, "{first},{now},{reads},{documents},{lookups}");
                         }
                     });
                 }

@@ -1,4 +1,6 @@
 //! Direct, single-exchange HTTP. Dropping the exchange also cancels the IO driver.
+#[path = "hops.rs"]
+mod hops;
 use crate::request::Plan;
 use http_body_util::BodyExt;
 use hyper::{Response, body::Incoming, client::conn};
@@ -85,6 +87,8 @@ pub struct Tls {
 
 #[derive(Debug)]
 pub struct Reply {
+    pub sensitive: bool,
+    pub omitted: bool,
     pub timestamp: u64,
     pub status: hyper::StatusCode,
     pub version: hyper::Version,
@@ -100,6 +104,8 @@ pub struct Reply {
 /// Metadata of a previous result. Does not include transport handles or a send plan.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Previous {
+    #[serde(default)]
+    pub omitted: bool,
     pub timestamp: u64,
     pub status: u16,
     pub version: String,
@@ -132,14 +138,26 @@ impl Reply {
             })
             .collect();
         Previous {
+            omitted: self.sensitive || self.omitted,
             timestamp: self.timestamp,
             status: self.status.as_u16(),
             version: format!("{:?}", self.version),
-            headers,
+            headers: if self.sensitive {
+                String::new()
+            } else {
+                headers
+            },
             elapsed: self.elapsed,
             bytes: self.bytes,
-            stored: self.preview.len(),
-            interrupted: self.interrupted.clone(),
+            stored: if self.sensitive {
+                0
+            } else {
+                self.preview.len()
+            },
+            interrupted: self
+                .interrupted
+                .as_ref()
+                .map(|_| "Incomplete download".into()),
         }
     }
 }
@@ -171,6 +189,8 @@ impl Previous {
             _ => return Err("Unknown HTTP version".into()),
         };
         Ok(Reply {
+            omitted: self.omitted,
+            sensitive: self.omitted,
             timestamp: self.timestamp,
             status: hyper::StatusCode::from_u16(self.status).map_err(|e| e.to_string())?,
             version,
@@ -185,7 +205,7 @@ impl Previous {
     }
 }
 
-/// Direct connections use bundled Mozilla roots, standard hostname verification and no redirects.
+/// Direct connections use bundled Mozilla roots. Redirect following is opt-in.
 pub async fn send(plan: Plan) -> Result<Reply, String> {
     exchange(
         plan,
@@ -197,10 +217,13 @@ pub async fn send(plan: Plan) -> Result<Reply, String> {
 async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     let start = Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let (mut response, tls, _driver) = tokio::time::timeout_at(deadline, connect(plan, roots))
-        .await
-        .map_err(|_| "Timed out waiting for response")??;
+    let (mut response, tls, _driver, sensitive) =
+        tokio::time::timeout_at(deadline, hops::run(plan, roots))
+            .await
+            .map_err(|_| "Timed out waiting for response")??;
     let mut reply = Reply {
+        sensitive,
+        omitted: false,
         timestamp: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -217,6 +240,19 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     };
     for (name, value) in response.headers() {
         use std::fmt::Write;
+        if matches!(
+            name.as_str(),
+            "cookie"
+                | "set-cookie"
+                | "authorization"
+                | "proxy-authorization"
+                | "authentication-info"
+                | "proxy-authentication-info"
+        ) {
+            reply.sensitive = true;
+            let _ = writeln!(reply.headers, "{name}: [redacted]");
+            continue;
+        }
         let _ = writeln!(
             reply.headers,
             "{name}: {}",
@@ -244,6 +280,8 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
             }
         }
     }
+    reply.sensitive |= hops::sensitive(&reply.headers)
+        || hops::sensitive(&String::from_utf8_lossy(&reply.preview));
     reply.elapsed = start.elapsed();
     Ok(reply)
 }
@@ -314,7 +352,7 @@ async fn connect(
 }
 
 async fn issue<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-    Plan(mut request): Plan,
+    Plan(mut request, _): Plan,
     stream: S,
     tls: Option<Tls>,
 ) -> Result<(Response<Incoming>, Option<Tls>, Driver), hyper::Error> {

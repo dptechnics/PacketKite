@@ -1,4 +1,90 @@
-# PacketKite through M2b
+# PacketKite through M2c
+
+## M2c ownership and dispatch
+
+A resolved collection path selects one shared document, pending edits,
+credential namespace and process-lifetime cookie jar. A tab's saved link
+selects its owner. Temporary tabs supply an empty profile and no jar.
+`document/profile.rs` indexes collection and folder auth by source item
+ordinals. Variable original indices preserve row metadata. The settings
+overlay joins request edits in the existing save snapshot. The editor
+pauses settings edits while writing and retires committed row indices
+from queued saves. A save compares the disk revision before replacing it.
+An external conflict leaves the in-memory snapshot available for Send.
+
+Source patches use Postman variable and auth arrays. Empty auth or null
+inherits. Explicit noauth ends lookup. Unsupported active methods fail
+closed. The version 1 collection extension names Ask variables in
+`packetkite.askOnUse`. Their stored value is empty. The dispatch path
+has no write access to this document. The request editor keeps authored
+headers and request protocol preferences separate from generated fields.
+
+`access::Operation` snapshots the draft, enabled inputs' variable context
+and nearest effective auth on Send. A bounded pass discovers requirements,
+checks cycles and computes the destination. A second pass uses answers
+as opaque strings on a private copy. Expansion is limited to 16 nested
+levels, 4096 substitutions and 1 MiB per pass. Query replacements escape
+field delimiters. Future body handling can use the same two passes.
+The destination must remain the same scheme, canonical host and port.
+Ambiguous host interpretations between URL and HTTP parsers are rejected.
+
+### Credential boundary
+
+The local OS user owns entries under service `PacketKite.Ask.v1`.
+The entry name is unpadded URL-safe Base64 of SHA-256 over encoded resolved
+path bytes, a zero separator and UTF-8 variable name. This avoids embedding
+paths in identifiers. File copies and Save As to different paths use
+different keys. File IDs and display names from imports have no authority.
+The record stores one answer and HTTP origin together. A changed origin
+requires fresh input. Replacement at the same path retains identity, even
+after external edits. The trust boundary includes every path at the
+approved origin. It cannot detect a change of operator or DNS ownership.
+Review edits and use Forget before repurposing files or names.
+
+The shared vault serializes protected resolution and deletion with an
+async gate. Concurrent sends recheck the cache after an earlier decision.
+An unanswered prompt can delay another protected send. Ordinary sends
+and rendering do not wait for this gate. Native calls run on blocking
+workers. Dropping the prompt aborts the send. Continue commits explicit
+device choices before publishing answers to RAM. A failed batch attempts
+to restore earlier entries and reports any rollback failure. Native
+operations already underway can finish after network cancellation.
+Forget evicts RAM first and suppresses further lookups for the forgotten
+key until a new answer or restart. A failed deletion needs attention.
+
+### Wire and session boundaries
+
+`hops.rs` generates a private request per hop. Digest allows one challenge
+exchange per destination hop. GET and HEAD redirects are opt-in, limited
+to five, and reject HTTPS downgrade. Protected exchanges, manual headers
+and destination cookies prevent automatic cross-origin forwarding.
+A new destination requires manual review when blocked. Each response
+updates the owning jar before the next hop, including individual
+Set-Cookie fields on challenges and redirects. A bypass omits the jar in
+both directions. The in-memory limit is 512 cookies per collection and
+4096 bytes per incoming cookie. The jar uses public suffix checks, path
+matching and HTTPS-only Secure cookies. Cookie scope follows host and
+domain rules across ports. Closing the last view retains the jar until
+process exit.
+
+Session publication derives metadata from the displayed result. Auth,
+protected substitutions, cookie exchanges, likely login endpoints and
+recognized credential markers suppress persisted headers and preview
+content. Restored results carry an omission marker. Live results can still
+show sensitive text. The classifier cannot identify arbitrary secrets.
+The separate `no-responses` setting excludes responses at save time.
+Clear uses the session writer lock and removes the manifest and managed
+previews. It keeps active drafts, collection documents and vault entries.
+The session remains plaintext. Explicit literal input is portable data.
+
+### Direct dependencies
+
+The locked additions are base64 for Basic and entry names, digest_auth for
+challenge calculation, keyring for Windows Credential Manager, macOS
+Keychain and Linux Secret Service, cookie_store for cookie matching and
+expiry, psl for offline suffix rules and url for origin checks, redirect
+joining and API key encoding. See [licenses](THIRD_PARTY_NOTICES.md) and
+[validation](measurements/ACCESS.md). No runtime schema checker is linked.
 
 ## M2b normal sessions
 
@@ -220,7 +306,7 @@ DESIGN.md governs product behavior. One stable Rust package separates a desktop 
 * request validates editable templates and builds an owned, immutable outbound snapshot. Runtime data never enters the document.
 * transport uses one two-worker Tokio runtime (1.54.2, MIT). Hyper 1.13.1 (MIT), hyper-util and http-body-util provide HTTP framing, Tokio IO and streamed frames. One active exchange and one bounded preview in this slice. Cancellation drops network work. Completion wakes the event loop.
 * reqwest 0.13.5 (MIT or Apache-2.0) TlsInfo lacks the chain and group required by §2.27. Use tokio-rustls 0.26.6 over rustls 0.23.49 (MIT option) with aws-lc-rs for hybrid exchange and webpki-roots for trust. Inspect the serving stream before HTTP, allowing the same connector boundary for future WSS. No diagnostic replay. No pooling, signature hook or failed handshake chain yet.
-* document indexes JSON token ranges using serde and serde_json. Source bytes and immutable saved revision stay separate from the editable fields. Save snapshots go to blocking workers independently of HTTP. Stage validated patches with tempfile beside the source, compare source bytes again and atomically replace. Serialize writes and keep newer edits dirty. No session store, background sync or script runtime.
+* document indexes JSON token ranges using serde and serde_json. Source bytes and immutable saved revision stay separate from the editable fields. Save snapshots go to blocking workers independently of HTTP. Stage validated patches with tempfile beside the source, compare source bytes again and atomically replace. Serialize writes and keep newer edits dirty. Session storage is separate. No background sync or script runtime.
 * Tests use private copies and ephemeral loopback listeners. rcgen generates local TLS identities only in tests.
 
 See Cargo.lock for resolved versions. Distribution requires a complete transitive notice inventory in M5.

@@ -1,0 +1,367 @@
+//! Resolve one immutable template in its owning collection, then build a private wire plan.
+use crate::{
+    document::profile::{Auth, Profile},
+    request::{Draft, Header, Plan},
+};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use cookie_store::{CookieDomain, CookieStore, RawCookie};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+use url::Url;
+
+pub type Answers = BTreeMap<String, String>;
+#[derive(Default)]
+pub struct Jar {
+    pub disabled: bool,
+    pub store: CookieStore,
+}
+pub type SharedJar = Arc<Mutex<Jar>>;
+impl Jar {
+    pub fn receive(&mut self, url: &Url, line: &str) {
+        if self.disabled || line.len() > 4096 {
+            return;
+        }
+        let Ok(cookie) = RawCookie::parse(line) else {
+            return;
+        };
+        if cookie.secure() == Some(true) && url.scheme() != "https" {
+            return;
+        }
+        if cookie.name().starts_with("__Secure-") && cookie.secure() != Some(true) {
+            return;
+        }
+        if cookie.name().starts_with("__Host-")
+            && (cookie.secure() != Some(true)
+                || cookie.domain().is_some()
+                || cookie.path() != Some("/"))
+        {
+            return;
+        }
+        if let Some(domain) = cookie.domain() {
+            let Ok(url::Host::Domain(host)) = url::Host::parse(domain) else {
+                return;
+            };
+            if psl::domain_str(&host).is_none() {
+                return;
+            }
+        }
+        let Ok(parsed) = cookie_store::Cookie::try_from_raw_cookie(&cookie, url) else {
+            return;
+        };
+        if url.scheme() != "https"
+            && self.store.iter_unexpired().any(|c| {
+                c.name() == parsed.name()
+                    && c.secure() == Some(true)
+                    && c.domain == parsed.domain
+                    && c.path == parsed.path
+            })
+        {
+            return;
+        }
+        if self.store.iter_any().count() >= 512 {
+            let remove = self
+                .store
+                .iter_any()
+                .find(|c| c.is_expired())
+                .or_else(|| self.store.iter_any().next())
+                .map(cookie_id);
+            if let Some((domain, path, name)) = remove {
+                self.store.remove(&domain, &path, &name);
+            }
+        }
+        let _ = self.store.insert_raw(&cookie, url);
+    }
+    pub fn header(&self, url: &Url) -> String {
+        if self.disabled {
+            return String::new();
+        }
+        let mut cookies = self.store.matches(url);
+        cookies.retain(|c| url.scheme() == "https" || c.secure() != Some(true));
+        cookies.sort_by_key(|c| std::cmp::Reverse(c.path.as_ref().len()));
+        cookies
+            .into_iter()
+            .map(|c| format!("{}={}", c.name(), c.value()))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+pub fn cookie_id(c: &cookie_store::Cookie<'_>) -> (String, String, String) {
+    (
+        match &c.domain {
+            CookieDomain::HostOnly(d) | CookieDomain::Suffix(d) => d.clone(),
+            _ => String::new(),
+        },
+        c.path.as_ref().into(),
+        c.name().into(),
+    )
+}
+
+#[derive(Default, Clone)]
+pub(crate) struct Options {
+    pub digest: Option<(String, String)>,
+    pub query: Option<(String, String)>,
+    pub jar: Option<SharedJar>,
+    pub redirects: bool,
+    pub protected: bool,
+}
+
+/// Preparation discovers referenced names without contacting the credential backend.
+pub struct Operation {
+    draft: Draft,
+    auth: Auth,
+    vars: Vec<crate::document::profile::Variable>,
+    pub required: BTreeSet<String>,
+    pub origin: String,
+}
+struct Resolver<'a> {
+    vars: &'a [crate::document::profile::Variable],
+    answers: Option<&'a Answers>,
+    required: BTreeSet<String>,
+    remaining: usize,
+    steps: usize,
+}
+impl Resolver<'_> {
+    fn expand(&mut self, mut text: &str, stack: &mut Vec<String>) -> Result<String, String> {
+        if stack.len() > 16 {
+            return Err("Variable nesting exceeds 16 levels".into());
+        }
+        let mut output = String::new();
+        while let Some((before, tail)) = text.split_once("{{") {
+            self.steps += 1;
+            if self.steps > 4096 {
+                return Err("Too many variable references".into());
+            }
+            self.consume(before.len())?;
+            output.push_str(before);
+            let (name, rest) = tail
+                .split_once("}}")
+                .ok_or("Close the variable placeholder with }}")?;
+            if stack.iter().any(|s| s == name) {
+                return Err("Circular collection variable reference".into());
+            }
+            let mut found = self.vars.iter().filter(|v| !v.disabled && v.name == name);
+            let v = found.next().ok_or_else(|| {
+                format!("Define or enable {{{{{name}}}}} in Collection settings → Variables")
+            })?;
+            if found.next().is_some() {
+                return Err("Duplicate enabled variable names".into());
+            }
+            if v.ask {
+                self.required.insert(name.into());
+                let secret = match self.answers {
+                    None => "placeholder",
+                    Some(map) => map
+                        .get(name)
+                        .filter(|s| !s.is_empty())
+                        .ok_or("Protected value required")?,
+                };
+                self.consume(secret.len())?;
+                output.push_str(secret)
+            } else {
+                stack.push(name.into());
+                output.push_str(&self.expand(&v.value, stack)?);
+                stack.pop();
+            }
+            text = rest;
+        }
+        self.consume(text.len())?;
+        output.push_str(text);
+        Ok(output)
+    }
+    fn consume(&mut self, n: usize) -> Result<(), String> {
+        self.remaining = self
+            .remaining
+            .checked_sub(n)
+            .ok_or("Expanded fields exceed 1 MiB")?;
+        Ok(())
+    }
+}
+impl Operation {
+    pub fn prepare(d: &Draft, p: &Profile, folder: &[usize]) -> Result<Self, String> {
+        let fallback = Auth::default();
+        let (auth, _) = p.effective(folder, d.auth.as_deref().unwrap_or(&fallback));
+        if !auth.supported() {
+            return Err(
+                "Unsupported authentication. Select a supported override before sending.".into(),
+            );
+        }
+        if p.incompatible {
+            return Err(
+                "Review the unsupported collection variable extension before sending".into(),
+            );
+        }
+        let mut op = Self {
+            draft: d.clone(),
+            auth: auth.clone(),
+            vars: p.variables.clone(),
+            required: Default::default(),
+            origin: String::new(),
+        };
+        let (draft, _, required) = op.resolve(None)?;
+        op.origin = destination(&draft.url)?;
+        op.required = required;
+        Ok(op)
+    }
+    fn resolve(
+        &self,
+        answers: Option<&Answers>,
+    ) -> Result<(Draft, Auth, BTreeSet<String>), String> {
+        let mut r = Resolver {
+            vars: &self.vars,
+            answers,
+            required: Default::default(),
+            remaining: 1 << 20,
+            steps: 0,
+        };
+        let mut draft = self.draft.clone();
+        draft.auth = None;
+        let mut auth = self.auth.clone();
+        let mut expand = |t: &str| r.expand(t, &mut vec![]);
+        // Keep authored separators and escapes. Replacements in one query
+        // field must not inject another field or turn data into a fragment.
+        if draft.url.contains('#') {
+            return Err("Remove URL fragments before sending".into());
+        }
+        if let Some((base, query)) = draft.url.split_once('?') {
+            let mut url = expand(base)?;
+            let mut separator = '?';
+            for field in query.split('&') {
+                url.push(separator);
+                separator = '&';
+                let (key, value) = field
+                    .split_once('=')
+                    .map_or((field, None), |(k, v)| (k, Some(v)));
+                url.push_str(
+                    &expand(key)?
+                        .replace('&', "%26")
+                        .replace('=', "%3D")
+                        .replace('#', "%23"),
+                );
+                if let Some(v) = value {
+                    url.push('=');
+                    url.push_str(&expand(v)?.replace('&', "%26").replace('#', "%23"));
+                }
+            }
+            draft.url = url;
+        } else {
+            draft.url = expand(&draft.url)?;
+        }
+        for h in draft.headers.iter_mut().filter(|h| !h.disabled) {
+            h.key = expand(&h.key)?;
+            h.value = expand(&h.value)?;
+        }
+        if auth.kind != "noauth" {
+            if auth.kind != "bearer" {
+                auth.user = expand(&auth.user)?
+            }
+            auth.secret = expand(&auth.secret)?;
+        }
+        Ok((draft, auth, r.required))
+    }
+    pub fn finish(self, answers: &Answers, jar: Option<SharedJar>) -> Result<Plan, String> {
+        let (mut d, a, _) = self.resolve(Some(answers))?;
+        if destination(&d.url)? != self.origin {
+            return Err("Protected values cannot change the destination".into());
+        }
+        let mut opts = Options {
+            jar: if d.bypass { None } else { jar },
+            redirects: d.redirects,
+            protected: !self.required.is_empty() || a.kind != "noauth",
+            ..Default::default()
+        };
+        let manual = |name: &str| {
+            d.headers
+                .iter()
+                .any(|h| !h.disabled && h.key.eq_ignore_ascii_case(name))
+        };
+        if a.kind != "noauth" && manual("authorization") {
+            return Err("Manual Authorization conflicts with generated authentication".into());
+        }
+        let generated = match a.kind.as_str() {
+            "noauth" => None,
+            "basic" => {
+                if a.user.contains(':') {
+                    return Err("Basic username cannot contain a colon".into());
+                }
+                Some((
+                    "Authorization".into(),
+                    format!(
+                        "Basic {}",
+                        STANDARD.encode(format!("{}:{}", a.user, a.secret))
+                    ),
+                ))
+            }
+            "bearer" => {
+                if a.secret.trim().is_empty() {
+                    return Err("Bearer token required".into());
+                }
+                Some(("Authorization".into(), format!("Bearer {}", a.secret)))
+            }
+            "digest" => {
+                if a.user.contains(['"', '\\', '\r', '\n']) {
+                    return Err("Unsupported Digest username".into());
+                }
+                opts.digest = Some((a.user, a.secret));
+                None
+            }
+            "apikey" => {
+                if a.user.trim().is_empty() || a.secret.is_empty() {
+                    return Err("API key name and value required".into());
+                }
+                if a.query {
+                    opts.query = Some((a.user, a.secret));
+                    None
+                } else {
+                    if manual(&a.user) {
+                        return Err("Manual header conflicts with API key".into());
+                    }
+                    Some((a.user, a.secret))
+                }
+            }
+            _ => return Err("Unsupported authentication".into()),
+        };
+        if let Some((key, value)) = generated {
+            d.headers.push(Header {
+                key,
+                value,
+                disabled: false,
+            })
+        }
+        let mut plan = d.plan().map_err(|e| {
+            if opts.protected {
+                "Check protected URL, method and headers".to_owned()
+            } else {
+                e
+            }
+        })?;
+        opts.protected |= plan.0.headers().keys().any(|k| {
+            matches!(
+                k.as_str(),
+                "authorization" | "proxy-authorization" | "cookie" | "x-api-key"
+            )
+        });
+        plan.1 = opts;
+        Ok(plan)
+    }
+}
+fn destination(text: &str) -> Result<String, String> {
+    let url = Url::parse(text).map_err(|_| "Enter an absolute HTTP or HTTPS URL")?;
+    let authority = text
+        .split_once("://")
+        .and_then(|(_, part)| part.split(['/', '?', '#']).next())
+        .and_then(|s| s.parse::<hyper::http::uri::Authority>().ok())
+        .ok_or("Invalid HTTP authority")?;
+    if !authority
+        .host()
+        .eq_ignore_ascii_case(url.host_str().unwrap_or_default())
+        || !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || text.contains('\\')
+    {
+        return Err("Invalid HTTP destination".into());
+    }
+    Ok(url.origin().ascii_serialization())
+}

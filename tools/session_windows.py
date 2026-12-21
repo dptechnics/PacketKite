@@ -9,14 +9,32 @@ import sys
 import time
 import workspace_windows as win
 
-out = Path("measurements/session")
+access = "--access" in sys.argv
+out = Path("measurements/access" if access else "measurements/session")
 out.mkdir(parents=True, exist_ok=True)
 prod = win.root
-review = Path(".local/m2b").resolve()
+review = Path(".local/m2c" if access else ".local/m2b").resolve()
 base = win.private
 (base / "disposable.flag").touch()
 (base / ".local").mkdir()
 (base / "devices.json").write_bytes(Path("fixtures/postman/roundtrip.json").read_bytes())
+if access:
+    doc = json.loads((base / "devices.json").read_bytes())
+    doc.update(variable=[
+        dict(key="base_url", value="http://127.0.0.1:18080", description="Local fixture"),
+        dict(key="site", value="lab", description="Device group"),
+        dict(key="api_token", value="", description="Service token"),
+        dict(key="device_key", value="", description="Device secret")],
+        packetkite=dict(version=1, askOnUse=["api_token", "device_key"]),
+        auth=dict(type="bearer", bearer=[dict(key="token",value="{{api_token}}",type="string")]))
+    doc["item"][0]["auth"] = dict(type="basic", basic=[
+        dict(key="username", value="operator", type="string"),
+        dict(key="password", value="{{device_key}}", type="string")])
+    req = doc["item"][0]["item"][0]["item"][0]["request"]
+    req.update(url="{{base_url}}/devices?site={{site}}",auth=dict(type="noauth"))
+    if "--capture" not in sys.argv:
+        req.pop("auth")
+    (base / "devices.json").write_text(json.dumps(doc), encoding="utf8")
 profile = base / "PacketKite"
 session = profile / "session"
 manifest = session / "session.json"
@@ -54,9 +72,19 @@ def setup(data, count=0, size=0, scene=""):
         if scene == "compact":
             doc["layout"].update(size=[1024,700], hidden=True)
         doc["current"] = 1 if scene == "settings" else 2
+        if access:
+            doc["layout"]["ratios"][0] = .58
+            if scene in ("variables","collection-auth","folder-auth","cookies"):
+                doc["current"] = 1
+            if scene in ("api-key","authenticated","access-dark","masked"):
+                doc["current"] = 0
+                temp = doc["tabs"][0]["kind"]["Temporary"]
+                key = scene == "api-key"
+                temp.update(method="GET", auth=dict(kind="apikey" if key else "bearer",
+                            user="X-Device-Key" if key else "",secret="synthetic",query=key))
         doc["tabs"].append(copy.deepcopy(doc["tabs"][0]))
         doc["tabs"][-1]["kind"]["Temporary"].update(method="GET", url="http://127.0.0.1:18080/status")
-        (profile / "appearance").write_text("Dark" if scene == "dark" else "Light")
+        (profile / "appearance").write_text("Dark" if scene in ("dark","access-dark") else "Light")
     else:
         doc["expanded"] = []
         doc["current"] = 0
@@ -90,18 +118,23 @@ def setup(data, count=0, size=0, scene=""):
 
 
 def capture(data):
-    for scene in ("stacked", "side", "query", "settings", "search", "dark", "compact", "structured"):
-        setup(data, size=1, scene=scene)
+    scenes = ("stacked", "side", "query", "settings", "search", "dark", "compact", "structured")
+    if access:
+        scenes = ("variables","collection-auth","folder-auth","override","api-key","masked",
+                  "ask","cookies","authenticated","privacy","access-dark")
+    for scene in scenes:
+        setup(data, size=0 if access else 1, scene=scene)
         process = win.launch("packetkite", KITE_SCENE=scene)
         image = base / ".local/capture.png"
         try:
             await_file(image, process)
             time.sleep(.25)
-            image.replace(out / f"{scene}.png")
+            shutil.copyfile(image, out / f"{scene}.png")
+            image.unlink()
             print(scene, flush=True)
         finally:
             # The structured scene intentionally leaves an unsaved synthetic edit.
-            if scene == "structured" and process.poll() is None:
+            if scene in ("structured","ask","privacy") and process.poll() is None:
                 process.kill()
                 process.communicate()
             else:
@@ -140,11 +173,13 @@ def measure(data):
     os.environ.pop("KITE_SCENE", None)
     with (out / "startup.csv").open("w", newline="") as stream:
         writer = csv.writer(stream)
-        writer.writerow(["case","trial","editor_ms","usable_ms","disk_bytes","reads","documents","private_ws","commit","ws"])
+        writer.writerow(["case","trial","editor_ms","usable_ms","disk_bytes","reads","documents","lookups","private_ws","commit","ws"])
         for case, count, size in (("empty",0,0), ("ten",10,0), ("fifty",50,0),
                 ("saved10",10,0), ("saved50",50,0), ("catalog",1,0),
                 ("small",50,4096), ("oneMiB",50,1048576), ("hundredMiB",1,104857600),
                 ("collection",4,1)):
+            if access and case not in ("empty","collection"):
+                continue
             if case == "collection":
                 index.write_bytes(initial)
             for trial in range(21 if case in ("empty","collection") else 1):
@@ -155,17 +190,20 @@ def measure(data):
                 start = time.time_ns()
                 p = win.launch("packetkite", PACKETKITE_LOG_READY="1")
                 try:
-                    first, usable, reads, documents = map(int, await_file(ready,p).split(b","))
+                    first, usable, reads, documents, lookups = map(int, await_file(ready,p).split(b","))
+                    assert lookups == 0
                     assert reads == int(bool(size)), (case, reads)
                     assert documents == int(case in ("saved10","saved50","catalog","collection")), (case,documents)
                     assert win.dims(win.wait(p)) == (1280,800)
                     time.sleep(10 if case=="empty" and trial==0 else .8)
-                    row = [case,trial,(first-start)/1e6,(usable-start)/1e6,disk,reads,documents,*win.mem(p)]
+                    row = [case,trial,(first-start)/1e6,(usable-start)/1e6,disk,reads,documents,lookups,*win.mem(p)]
                     print(row,flush=True)
                     writer.writerow(row)
                     stream.flush()
                 finally:
                     assert win.stop(p)==0
+    if access:
+        return
     win.root = review
     setup(data,50,1048576)
     os.environ.pop("PACKETKITE_LOG_READY", None)

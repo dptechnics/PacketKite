@@ -1,8 +1,24 @@
 # PacketKite handoff
 
-Follow DESIGN.md §7. M2a approved and fast-forwarded into local master at
+Follow DESIGN.md §7. M2b was approved and fast-forwarded into local master
+at `e0c0101dd4759efd2244d50d0692b8b188589b2b`. Its 60 software tests and
+locked release passed. Stop for architectural and functional review on
+`feature/m2c-auth-variables-cookies`. M2d has not started.
+
+[M2c evidence and screenshots](measurements/ACCESS.md) cover shared
+variables, Ask on use, credential isolation, auth inheritance, redirects,
+memory-only collection cookies and session privacy. Windows passed 72
+software tests and 71 glow tests plus a separate isolated native credential
+round trip. All 32 positive offline checks passed and three invalid
+controls were rejected. No credential lookup in 42 startup trials.
+Unresolved private commit growth was +4.557 MiB over 100 cycles. macOS,
+Linux and interactive OpenGL remain untested.
+
+## Earlier checkpoints
+
+M2a approved and fast-forwarded into local master at
 `098c42537c9f1baca39684fcf011e54ae44e24d3`. The master software suite
-passed 48 tests and the locked release built. Stop for M2b review on
+passed 48 tests and the locked release built. M2b was reviewed on
 `feature/m2b-session-editor`. See [M2b evidence](measurements/SESSION.md).
 
 [M2a offline review](measurements/M2A_OFFLINE.md) · 20 positive and three

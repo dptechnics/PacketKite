@@ -664,6 +664,81 @@ impl Probe {
             }
             return;
         }
+        if self.steps == 0
+            && matches!(
+                self.scene.as_str(),
+                "variables"
+                    | "collection-auth"
+                    | "folder-auth"
+                    | "cookies"
+                    | "ask"
+                    | "privacy"
+                    | "override"
+                    | "api-key"
+                    | "masked"
+                    | "authenticated"
+                    | "access-dark"
+            )
+        {
+            let scene = self.scene.as_str();
+            let tab = &mut self.app.tabs[self.app.current];
+            match scene {
+                "variables" => tab.panel.page = 1,
+                "collection-auth" => tab.panel.page = 2,
+                "folder-auth" => tab.panel.folder(vec![0, 0]),
+                "privacy" => self.app.session.privacy = true,
+                "ask" => super::vault::example_prompt(tab, ctx),
+                "cookies" => {
+                    tab.panel.page = 3;
+                    let store = self.app.shared.lock().unwrap();
+                    let Some(file) = tab.settings.as_ref().and_then(|p| store.docs.get(p)) else {
+                        ctx.request_repaint();
+                        return;
+                    };
+                    let mut jar = file.jar.lock().unwrap();
+                    let url = url::Url::parse("https://127.0.0.1/devices").unwrap();
+                    for c in [
+                        "session=mock; HttpOnly; Secure; Path=/",
+                        "device=mock; Path=/devices",
+                        "view=mock; Path=/",
+                    ] {
+                        jar.receive(&url, c)
+                    }
+                }
+                "authenticated" => {
+                    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                    let address = listener.local_addr().unwrap();
+                    std::thread::spawn(move || {
+                        let (mut socket, _) = listener.accept().unwrap();
+                        let mut raw = vec![];
+                        while !raw.ends_with(b"\r\n\r\n") {
+                            let mut byte = [0];
+                            socket.read_exact(&mut byte).unwrap();
+                            raw.push(byte[0]);
+                        }
+                        assert!(
+                            String::from_utf8_lossy(&raw)
+                                .contains("authorization: Bearer synthetic")
+                        );
+                        let body = "{\n  \"authenticated\": true,\n  \"devices\": 2\n}";
+                        write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+                    });
+                    tab.draft = packetkite::request::Draft {
+                        url: format!("http://{address}/devices"),
+                        auth: Some(Box::new(packetkite::document::profile::Auth {
+                            kind: "bearer".into(),
+                            secret: "synthetic".into(),
+                            ..Default::default()
+                        })),
+                        ..Default::default()
+                    };
+                    tab.dispatch(ctx, None);
+                }
+                _ => {}
+            }
+            self.steps = 1;
+            ctx.request_repaint();
+        }
         if self.scene == "search" {
             self.app.organize.searching = true;
             self.app.organize.filter = "devices".into();

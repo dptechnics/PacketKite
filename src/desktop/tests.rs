@@ -1169,3 +1169,76 @@ async fn explicit_discard_is_absent_after_quit_and_restart() {
     assert_eq!(restart.tabs.len(), 1);
     assert!(restart.tabs[0].draft.url.ends_with("/keep"));
 }
+
+#[tokio::test]
+async fn shared_access_uses_own_jar_while_save_fails_and_cancel_still_works() {
+    use packetkite::document::profile::{Auth, Variable};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::tempdir().unwrap();
+    let (path, a, mut left, b, mut right) = pair(dir.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let shared = left.shared.clone();
+    draw(&a, &mut left, vec![]);
+    draw(&b, &mut right, vec![]);
+    {
+        let mut store = shared.lock().unwrap();
+        let f = store.docs.get_mut(&path).unwrap();
+        let mut p = f.doc.profile.clone();
+        p.variables.push(Variable {
+            name: "host".into(),
+            value: listener.local_addr().unwrap().to_string(),
+            ..Default::default()
+        });
+        f.edits.profile = Some(Box::new(p));
+        let d = f.edits.get_mut(&0).unwrap();
+        d.url = "http://{{host}}/login".into();
+        d.parse_url();
+        d.auth = Some(Box::new(Auth {
+            kind: "bearer".into(),
+            secret: "fixture-125".into(),
+            ..Default::default()
+        }));
+        std::fs::write(&path, "external").unwrap();
+        left.tabs[1].dispatch(&a, Some((f, 0)));
+    }
+    let receive = || async {
+        let (mut socket, _) =
+            tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+        let mut bytes = vec![];
+        while !bytes.ends_with(b"\r\n\r\n") {
+            bytes.push(socket.read_u8().await.unwrap())
+        }
+        (socket, String::from_utf8(bytes).unwrap())
+    };
+    let (mut socket, text) = receive().await;
+    assert!(text.contains("authorization: Bearer fixture-125"));
+    socket.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: fixture=shared-725; Path=/\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            draw(&a, &mut left, vec![]);
+            if left.tabs[1].reply.is_some() && shared.lock().unwrap().docs[&path].failure.is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "external");
+    right.current = 1;
+    {
+        let mut s = shared.lock().unwrap();
+        let f = s.docs.get_mut(&path).unwrap();
+        assert!(f.profile_dirty());
+        right.tabs[1].dispatch(&b, Some((f, 0)));
+    }
+    let (_socket, text) = receive().await;
+    assert!(text.contains("fixture=shared-725") && text.contains("Bearer fixture-125"));
+    draw(&b, &mut right, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(right.tabs[1].active.is_none());
+    assert!(matches!(&right.tabs[1].reply,Some(Err(e)) if e=="Cancelled"));
+}

@@ -1,5 +1,6 @@
 //! Source-preserving Postman v2.1 adapter. All parsing and writes run off the UI thread.
 mod json;
+pub mod profile;
 pub mod structure;
 mod url;
 use crate::request::{Draft, Header};
@@ -21,6 +22,7 @@ pub enum Item {
 pub struct Entry {
     id: Option<String>,
     /// Fingerprint of the complete item for conservative offline tab matching.
+    pub folder: Vec<usize>,
     pub fingerprint: [u8; 32],
     pub name: String,
     pub draft: Draft,
@@ -66,28 +68,71 @@ pub struct Document {
     pub name: String,
     pub tree: Vec<Item>,
     pub entries: Vec<Entry>,
+    pub profile: profile::Profile,
     source: String,
 }
 /// Only requests touched by the editor need a separate working copy.
-pub type Edits = BTreeMap<usize, Draft>;
+#[derive(Clone, Default)]
+pub struct Edits {
+    pub profile: Option<Box<profile::Profile>>,
+    pub requests: BTreeMap<usize, Draft>,
+}
+impl Edits {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+impl<const N: usize> From<[(usize, Draft); N]> for Edits {
+    fn from(v: [(usize, Draft); N]) -> Self {
+        Self {
+            requests: v.into(),
+            profile: None,
+        }
+    }
+}
+impl std::ops::Deref for Edits {
+    type Target = BTreeMap<usize, Draft>;
+    fn deref(&self) -> &Self::Target {
+        &self.requests
+    }
+}
+impl std::ops::DerefMut for Edits {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.requests
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 struct Policy {
-    auth: bool,
     scripts: bool,
     options: bool,
+    bypass: bool,
+    redirects: bool,
 }
 impl Policy {
     fn inherit(mut self, node: &Node) -> Self {
-        if let Some(auth) = node.get("auth").filter(|a| !a.null()) {
-            self.auth = auth.string("type").as_deref() != Some("noauth");
-        }
         self.scripts |= node
             .get("event")
             .is_some_and(|e| e.items.iter().any(Node::enabled));
-        self.options |= node
-            .get("protocolProfileBehavior")
-            .is_some_and(|v| !v.fields.is_empty());
+        if let Some(p) = node.get("protocolProfileBehavior") {
+            for (key, value) in [
+                ("disableCookies", &mut self.bypass),
+                ("followRedirects", &mut self.redirects),
+            ] {
+                if let Some(n) = p.get(key) {
+                    match n.raw {
+                        "true" => *value = true,
+                        "false" => *value = false,
+                        _ => self.options = true,
+                    }
+                }
+            }
+        }
+        self.options |= node.get("protocolProfileBehavior").is_some_and(|v| {
+            v.fields
+                .keys()
+                .any(|k| k != "disableCookies" && k != "followRedirects")
+        });
         self
     }
 }
@@ -138,9 +183,7 @@ fn components(url: &Node) -> Option<String> {
 
 fn entry(name: String, req: &Node, policy: Policy) -> Entry {
     let policy = policy.inherit(req);
-    let mut blocked = if policy.auth {
-        Some("Unsupported Postman authentication")
-    } else if policy.options {
+    let mut blocked = if policy.options {
         Some("Unsupported protocol options")
     } else if req.get("body").is_some_and(|b| !b.null() && b.enabled()) {
         Some("Request bodies are unsupported in this build")
@@ -148,6 +191,12 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
         None
     };
     let mut draft = Draft::default();
+    let auth = profile::Auth::read(req);
+    if !auth.kind.is_empty() {
+        draft.auth = Some(Box::new(auth))
+    }
+    draft.bypass = policy.bypass;
+    draft.redirects = policy.redirects;
     let mut method = None;
     if let Some(value) = req.string("method") {
         draft.method = value;
@@ -201,6 +250,7 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
     }
     Entry {
         id: None,
+        folder: vec![],
         fingerprint: [0; 32],
         name,
         draft,
@@ -217,7 +267,12 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
     }
 }
 
-fn walk(node: &Node, policy: Policy, entries: &mut Vec<Entry>) -> Result<Vec<Item>, String> {
+fn walk(
+    at: &mut Vec<usize>,
+    node: &Node,
+    policy: Policy,
+    entries: &mut Vec<Entry>,
+) -> Result<Vec<Item>, String> {
     let items = node
         .get("item")
         .filter(|v| v.array())
@@ -229,13 +284,16 @@ fn walk(node: &Node, policy: Policy, entries: &mut Vec<Entry>) -> Result<Vec<Ite
         if let Some(req) = child.get("request") {
             tree.push(Item::Request(entries.len()));
             let mut value = entry(name, req, policy.inherit(child));
+            value.folder = at.clone();
             value.id = child.string("id");
             use aws_lc_rs::digest::{SHA256, digest};
             let hash = digest(&SHA256, child.raw.as_bytes());
             value.fingerprint.copy_from_slice(hash.as_ref());
             entries.push(value);
         } else {
-            tree.push(Item::Folder(name, walk(child, policy, entries)?))
+            at.push(tree.len());
+            tree.push(Item::Folder(name, walk(at, child, policy, entries)?));
+            at.pop();
         }
     }
     Ok(tree)
@@ -279,7 +337,8 @@ impl Document {
                 .into()
         });
         let mut entries = vec![];
-        let tree = walk(&root, Policy::default(), &mut entries)?;
+        let profile = profile::Profile::read(&root, &name);
+        let tree = walk(&mut vec![], &root, Policy::default(), &mut entries)?;
         Ok(Self {
             #[cfg(feature = "review")]
             _lifetime: {
@@ -289,6 +348,7 @@ impl Document {
             path: path.to_owned(),
             name,
             tree,
+            profile,
             entries,
             source,
         })
@@ -296,8 +356,60 @@ impl Document {
 
     fn patched(&self, edits: &Edits) -> Result<Option<Self>, String> {
         let mut patches = vec![];
-        for (&id, draft) in edits {
+        if let Some(p) = &edits.profile {
+            p.patches(&self.source, &self.profile, &mut patches)?
+        }
+        for (&id, draft) in edits.iter() {
             let e = self.entries.get(id).ok_or("Invalid request index")?;
+            if draft.auth != e.draft.auth
+                || draft.bypass != e.draft.bypass
+                || draft.redirects != e.draft.redirects
+            {
+                let raw = &self.source[e.request.clone()];
+                if !raw.starts_with('{') {
+                    return Err(
+                        "Shorthand request cannot store authentication or request settings".into(),
+                    );
+                }
+                let node = Node::parse(raw)?;
+                let mut replace = |key: &str, val: String| {
+                    let pos = e.request.start + 1;
+                    if let Some(n) = node.get(key) {
+                        patches.push((
+                            e.request.start + n.span.start..e.request.start + n.span.end,
+                            val,
+                        ))
+                    } else {
+                        patches.push((pos..pos, format!("\"{key}\":{val},")))
+                    }
+                };
+                if draft.auth != e.draft.auth {
+                    replace(
+                        "auth",
+                        draft
+                            .auth
+                            .as_deref()
+                            .unwrap_or(&Default::default())
+                            .render(node.get("auth"))?,
+                    )
+                }
+                if draft.bypass != e.draft.bypass || draft.redirects != e.draft.redirects {
+                    let mut changes = vec![];
+                    if draft.bypass != e.draft.bypass {
+                        changes.push(("disableCookies", draft.bypass.to_string()))
+                    }
+                    if draft.redirects != e.draft.redirects {
+                        changes.push(("followRedirects", draft.redirects.to_string()))
+                    }
+                    replace(
+                        "protocolProfileBehavior",
+                        url::fields(
+                            node.get("protocolProfileBehavior").map_or("{}", |n| n.raw),
+                            changes,
+                        )?,
+                    )
+                }
+            }
             if e.draft.method != draft.method {
                 patches.push((
                     e.method.clone().ok_or("Method is read-only")?,
@@ -380,9 +492,10 @@ impl Document {
 
     /// Return the refreshed index only after replacement. A clean save never touches disk.
     pub fn save(&self, edits: &Edits) -> Result<Option<Self>, String> {
-        if edits
-            .iter()
-            .all(|(&id, d)| self.entries.get(id).is_some_and(|e| e.draft == *d))
+        if edits.profile.as_deref().is_none_or(|p| p == &self.profile)
+            && edits
+                .iter()
+                .all(|(&id, d)| self.entries.get(id).is_some_and(|e| e.draft == *d))
         {
             return Ok(None);
         }

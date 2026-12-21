@@ -1,14 +1,16 @@
 use super::{Job, editor::editor, style::*};
 use egui::*;
 use packetkite::{
+    access::{Operation, SharedJar},
     document::{Document, Edits, Item},
-    request::Plan,
 };
 use std::sync::Arc;
 
 type Saved = Result<Option<(Document, Edits)>, String>;
 
 pub(super) struct Collection {
+    pub(super) jar: SharedJar,
+    pub(super) vault: super::vault::Vault,
     pub rows: Vec<super::sidebar::Row>,
     pub doc: Arc<Document>,
     pub generation: u64,
@@ -27,6 +29,8 @@ impl Collection {
     }
     pub fn from_arc(doc: Arc<Document>) -> Self {
         Self {
+            jar: Default::default(),
+            vault: Default::default(),
             structural_error: false,
             reserved: false,
             deferred: false,
@@ -70,7 +74,7 @@ impl Collection {
             self.failure = None;
         }
     }
-    pub fn plan(&self, id: usize, skip_scripts: bool) -> Result<Plan, String> {
+    pub fn plan(&self, id: usize, skip_scripts: bool) -> Result<Operation, String> {
         let e = &self.doc.entries[id];
         if let Some(reason) = &e.blocked {
             return Err(reason.clone());
@@ -81,7 +85,11 @@ impl Collection {
         if e.scripts && !skip_scripts {
             return Err("Confirm sending without scripts first".into());
         }
-        self.edits[&id].plan()
+        Operation::prepare(
+            &self.edits[&id],
+            self.edits.profile.as_deref().unwrap_or(&self.doc.profile),
+            &e.folder,
+        )
     }
     pub fn saving(&self) -> bool {
         self.reserved || self.writing()
@@ -89,10 +97,18 @@ impl Collection {
     pub fn writing(&self) -> bool {
         self.running.is_some()
     }
-    pub fn dirty(&self) -> bool {
+    pub fn profile_dirty(&self) -> bool {
         self.edits
-            .iter()
-            .any(|(&i, d)| self.doc.entries[i].draft != *d)
+            .profile
+            .as_deref()
+            .is_some_and(|p| p != &self.doc.profile)
+    }
+    pub fn dirty(&self) -> bool {
+        self.profile_dirty()
+            || self
+                .edits
+                .iter()
+                .any(|(&i, d)| self.doc.entries[i].draft != *d)
     }
 
     pub fn save(&mut self, ctx: &Context) {
@@ -131,7 +147,17 @@ impl Collection {
             match done {
                 Ok(next) => {
                     if let Some((doc, written)) = next {
-                        for (i, d) in &mut self.edits {
+                        // A queued Send can include the same settings snapshot. Once saved,
+                        // its variable ordinals refer to the previous file revision.
+                        if let Some(next) = self.queued.as_mut()
+                            && next.profile == written.profile
+                        {
+                            next.profile = None;
+                        }
+                        if written.profile == self.edits.profile {
+                            self.edits.profile = None;
+                        }
+                        for (i, d) in self.edits.iter_mut() {
                             // Refresh row metadata and escaped delimiters only for the revision we saved.
                             if written.get(i) == Some(d) {
                                 d.clone_from(&doc.entries[*i].draft)
@@ -224,7 +250,8 @@ impl Collection {
             );
         }
 
-        let Some(draft) = self.edits.get_mut(&id) else {
+        let profile = self.edits.profile.as_deref().unwrap_or(&self.doc.profile);
+        let Some(draft) = self.edits.requests.get_mut(&id) else {
             return false;
         };
         if entry.inconsistent && !draft.reconcile {
@@ -250,7 +277,7 @@ impl Collection {
         }
         let (send, save, changed) = ui
             .push_id((&self.doc.path, id), |ui| {
-                editor(ui, draft, false, busy, Some(entry))
+                editor(ui, draft, false, busy, Some(entry), Some(profile))
             })
             .inner;
         if changed {
@@ -294,6 +321,37 @@ mod tests {
         net::TcpListener,
         time::{Duration, sleep, timeout},
     };
+
+    #[tokio::test]
+    async fn queued_save_keeps_metadata_after_variable_deletion() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("copy.json");
+        let mut source: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/postman/roundtrip.json")).unwrap();
+        source["variable"] = serde_json::json!([{"key":"delete","value":"1"},{"key":"keep","value":"2","opaque":77}]);
+        fs::write(&path, source.to_string()).unwrap();
+        let ctx = Context::default();
+        let mut file = Collection::new(Document::open(&path).unwrap());
+        file.select(0);
+        let mut p = file.doc.profile.clone();
+        p.variables.remove(0);
+        file.edits.profile = Some(Box::new(p));
+        file.save(&ctx);
+        file.edits.get_mut(&0).unwrap().headers[0].value = "queued".into();
+        file.save(&ctx);
+        timeout(Duration::from_secs(3), async {
+            while file.saving() {
+                sleep(Duration::from_millis(3)).await;
+                file.poll(&ctx);
+            }
+        })
+        .await
+        .unwrap();
+        assert!(file.failure.is_none() && !file.dirty());
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["variable"][0], source["variable"][1]);
+        assert_eq!(file.doc.entries[0].draft.headers[0].value, "queued");
+    }
 
     #[tokio::test]
     async fn send_during_stalled_write_conflict_then_retry_only_saves() {

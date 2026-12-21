@@ -212,17 +212,23 @@ fn publish_with(
     if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return Err("Invalid session directory".into());
     }
+    let private = responses_disabled(dir)?;
     let mut staged = vec![];
     let mut used = HashSet::new();
     let mut total = 0usize;
     for page in &mut full.tabs {
+        if private {
+            page.body = None;
+            page.live = None;
+            continue;
+        }
         if let Some(reply) = page.live.take() {
             let mut file = tempfile::Builder::new()
                 .prefix("preview-")
                 .rand_bytes(20)
                 .tempfile_in(dir)
                 .map_err(|e| e.to_string())?;
-            file.write_all(&reply.preview)
+            file.write_all(if reply.sensitive { &[] } else { &reply.preview })
                 .and_then(|_| file.as_file().sync_all())
                 .map_err(|e| e.to_string())?;
             let name = file
@@ -294,6 +300,8 @@ fn publish_with(
 
 #[derive(Default)]
 pub(crate) struct State {
+    pub privacy: bool,
+    pub clearing: bool,
     pub root: Option<PathBuf>,
     pub main: bool,
     pub layout: Layout,
@@ -390,8 +398,18 @@ impl Desktop {
             }
             snap.tabs.push(Page {
                 kind,
-                body: t.previous.clone(),
-                live: if t.previous.is_none() {
+                body: if s.privacy.cleared.is_some() {
+                    None
+                } else {
+                    t.previous.clone()
+                },
+                live: if t.previous.is_none()
+                    && s.privacy.cleared.is_none_or(|cut| {
+                        t.reply
+                            .as_ref()
+                            .and_then(|r| r.as_ref().ok())
+                            .is_some_and(|r| r.timestamp > cut)
+                    }) {
                     t.reply.as_ref().and_then(|v| v.as_ref().ok()).cloned()
                 } else {
                     None
@@ -410,7 +428,10 @@ impl Desktop {
             self.closing = true;
             return;
         };
-        if self.session.saving.is_some() || self.session.failure.is_some() {
+        if self.session.saving.is_some()
+            || self.session.failure.is_some()
+            || s.privacy.pending.is_some()
+        {
             return;
         }
         let snap = self.snapshot(s, ctx);
@@ -421,6 +442,23 @@ impl Desktop {
         }));
     }
     pub(super) fn session_poll(&mut self, ctx: &Context, s: &mut Store) {
+        if let Some(result) = done(&mut s.privacy.pending) {
+            match result {
+                Ok((disabled, clear)) => {
+                    s.privacy.disabled = disabled;
+                    if clear {
+                        s.privacy.cleared = Some(now());
+                        self.message =
+                            Some("Saved session cleared. Open drafts remain in memory.".into());
+                    }
+                }
+                Err(err) => self.message = Some(err),
+            }
+            s.wake();
+        }
+        if self.session.privacy {
+            self.privacy_dialog(ctx, s)
+        }
         if let Some(result) = done(&mut self.session.saving) {
             self.quit = false;
             match result {
@@ -575,7 +613,7 @@ mod tests {
         let mut buf = [0; 512];
         let n = socket.read(&mut buf).await.unwrap();
         assert!(buf[..n].starts_with(b"POST /submit "));
-        socket.write_all(b"HTTP/1.1 201 Created\r\nSet-Cookie: synthetic=discard\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\ndone").await.unwrap();
+        socket.write_all(b"HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\ndone").await.unwrap();
         wait(&mut a, &c, |a| a.tabs[0].reply.is_some()).await;
         a.tabs[0].draft.url.push_str("?draft={{name}}");
         a.tabs[0].draft.parse_url();
@@ -587,11 +625,7 @@ mod tests {
         a.session.layout.ratios = [0.35, 0.55];
         a.hidden = true;
         quit(&mut a, &c).await;
-        assert!(
-            !fs::read_to_string(dir.path().join("session.json"))
-                .unwrap()
-                .contains("synthetic=discard")
-        );
+
         let (mut b, ctx) = launch(dir.path());
         frame(&mut b, &ctx);
         assert_eq!(b.tabs.len(), 2);
@@ -791,6 +825,120 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), b"unchanged");
     }
 
+    #[tokio::test]
+    async fn protected_echoes_and_new_tokens_never_reach_saved_files() {
+        use packetkite::{
+            access::{Answers, Operation, SharedJar},
+            document::profile::{Auth, Profile, Variable},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (mut app, ctx) = launch(root);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let profile = Profile {
+            variables: vec![Variable {
+                name: "pass".into(),
+                ask: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let secret = "canary-72bc3";
+        let answers = Answers::from([("pass".into(), secret.into())]);
+        let jar = SharedJar::default();
+        for (i, kind) in ["basic", "apikey", "bearer", "noauth", "login"]
+            .iter()
+            .enumerate()
+        {
+            let mut draft = Draft {
+                url: format!("http://{}/{}", listener.local_addr().unwrap(), kind),
+                ..Default::default()
+            };
+            if *kind != "login" {
+                draft.auth = Some(Box::new(Auth {
+                    kind: kind.to_string(),
+                    user: "probe".into(),
+                    secret: "{{pass}}".into(),
+                    query: true,
+                }));
+            }
+            let plan = Operation::prepare(&draft, &profile, &[])
+                .unwrap()
+                .finish(&answers, (*kind != "login").then(|| jar.clone()))
+                .unwrap();
+            let (response, wire) = tokio::join!(transport::send(plan), async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut wire = Vec::new();
+                while !wire.ends_with(b"\r\n\r\n") {
+                    wire.push(socket.read_u8().await.unwrap())
+                }
+                let wire = String::from_utf8(wire).unwrap();
+                let body = format!("issued-51f99 {wire}");
+                let cookie = if i == 0 {
+                    "Set-Cookie: fixture=jar-2876; Path=/\r\n"
+                } else {
+                    ""
+                };
+                socket.write_all(format!("HTTP/1.1 200 OK\r\n{cookie}X-Echo: issued-51f99\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                wire
+            });
+            assert!(response.as_ref().unwrap().sensitive);
+            match *kind {
+                "basic" => assert!(wire.contains("Basic cHJvYmU6Y2FuYXJ5LTcyYmMz")),
+                "apikey" => assert!(wire.contains("?probe=canary-72bc3")),
+                "bearer" => assert!(wire.contains("Bearer canary-72bc3")),
+                "noauth" => assert!(wire.contains("fixture=jar-2876")),
+                _ => {}
+            }
+            if i > 0 {
+                app.tabs.push(Tab::temporary());
+            }
+            app.tabs[i].draft = draft;
+            app.tabs[i].reply = Some(Ok(Arc::new(response.unwrap())));
+        }
+        app.tabs[0].draft.headers.push(packetkite::request::Header {
+            key: "X-User".into(),
+            value: "deliberate-literal".into(),
+            disabled: false,
+        });
+        quit(&mut app, &ctx).await;
+        for file in fs::read_dir(root).unwrap() {
+            let raw = fs::read_to_string(file.unwrap().path()).unwrap();
+            for forbidden in [
+                secret,
+                "cHJvYmU6Y2FuYXJ5LTcyYmMz",
+                "issued-51f99",
+                "jar-2876",
+            ] {
+                assert!(!raw.contains(forbidden))
+            }
+        }
+        let raw = fs::read_to_string(root.join("session.json")).unwrap();
+        assert!(raw.contains("deliberate-literal") && raw.contains("{{pass}}"));
+        let (mut restart, c) = launch(root);
+        wait(&mut restart, &c, |app| app.tabs[0].reply.is_some()).await;
+        let result = restart.tabs[0].reply.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(result.status, 200);
+        assert!(result.omitted && result.preview.is_empty());
+        assert!(restart.shared.lock().unwrap().docs.is_empty());
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), listener.accept())
+                .await
+                .is_err()
+        );
+        change_privacy(root, Default::default(), false, true).unwrap();
+        quit(&mut restart, &c).await;
+        let snap = read(root).unwrap();
+        assert_eq!(snap.tabs.len(), 5);
+        assert!(snap.tabs.iter().all(|p| p.body.is_none()));
+        fs::write(root.join("keep.txt"), "unrelated").unwrap();
+        change_privacy(root, Default::default(), true, true).unwrap();
+        assert!(
+            read(root).unwrap().tabs.is_empty()
+                && root.join("keep.txt").is_file()
+                && responses_disabled(root).unwrap()
+        );
+    }
     #[test]
     fn invalid_entries_and_failed_publication() {
         let dir = tempfile::tempdir().unwrap();
@@ -821,6 +969,130 @@ mod tests {
                 .is_err()
             );
             assert_eq!(fs::read(&manifest).unwrap(), good);
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Privacy {
+    disabled: bool,
+    cleared: Option<u64>,
+    pending: Option<Job<Result<(bool, bool), String>>>,
+}
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn responses_disabled(dir: &Path) -> Result<bool, String> {
+    dir.join("no-responses")
+        .try_exists()
+        .map_err(|e| e.to_string())
+}
+impl Privacy {
+    pub(super) fn load(&mut self, ctx: &Context) {
+        self.pending = Some(Job::blocking(ctx, || {
+            Ok((responses_disabled(&root()?)?, false))
+        }));
+    }
+}
+fn change_privacy(
+    dir: &Path,
+    writer: Writer,
+    clear: bool,
+    disabled: bool,
+) -> Result<(bool, bool), String> {
+    let mut extra = writer.lock().map_err(|_| "Session writer interrupted")?;
+    if dir.try_exists().map_err(|e| e.to_string())?
+        && !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+    {
+        return Err("Invalid session directory".into());
+    }
+    if clear {
+        let manifest = dir.join("session.json");
+        if manifest.try_exists().map_err(|e| e.to_string())? {
+            fs::remove_file(manifest).map_err(|e| e.to_string())?
+        }
+        extra.clear();
+        if dir.exists() {
+            for item in fs::read_dir(dir).map_err(|e| e.to_string())? {
+                let entry = item.map_err(|e| e.to_string())?;
+                if entry.file_name().to_str().is_some_and(valid)
+                    && entry.file_type().is_ok_and(|t| t.is_file())
+                {
+                    fs::remove_file(entry.path())
+                        .map_err(|_| "Some previews could not be removed. Retry Clear.")?
+                }
+            }
+        }
+    } else {
+        let path = dir.join("no-responses");
+        if disabled {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(dir).map_err(|e| e.to_string())?;
+            catalog::write_settings(&path, b"1").map_err(|e| e.to_string())?
+        } else if path.try_exists().map_err(|e| e.to_string())? {
+            fs::remove_file(path).map_err(|e| e.to_string())?
+        }
+    }
+    Ok((disabled, clear))
+}
+impl Desktop {
+    fn privacy_dialog(&mut self, ctx: &Context, s: &mut Store) {
+        let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let mut enabled = !s.privacy.disabled;
+        let mut apply = false;
+        const SUMMARY: &str = "Open tabs and temporary drafts are restored after normal quit. Literal request data is saved in plaintext.";
+        const CONFIRM: &str = "Remove saved drafts, layout and responses now? Open drafts stay open and will be saved again on quit. Collection files and OS credentials are untouched.";
+        const RETENTION: &str = "Applies at the next save. Protected exchanges keep status only. Other responses may contain secrets.";
+        Modal::new(Id::unique("session-privacy")).show(ctx, |ui| {
+            ui.set_width(460.);
+            ui.heading("Session privacy");
+            ui.add_space(8.);
+            ui.label(SUMMARY);
+            ui.add_space(8.);
+            ui.add_enabled_ui(s.privacy.pending.is_none(), |ui| {
+                if self.session.clearing {
+                    ui.label(CONFIRM);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.session.clearing = false;
+                        }
+                        apply = ui.button("Clear saved session data").clicked();
+                    });
+                } else {
+                    apply = ui
+                        .checkbox(&mut enabled, "Restore previous responses")
+                        .changed();
+                    ui.weak(RETENTION);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Clear saved session data…").clicked() {
+                            self.session.clearing = true;
+                        }
+                        close |= ui.button("Done").clicked();
+                    });
+                }
+            });
+        });
+        if apply && let Some(dir) = self.session.root.clone() {
+            let writer = s.writer_session.clone();
+            let clear = self.session.clearing;
+            s.privacy.pending = Some(Job::blocking(ctx, move || {
+                change_privacy(&dir, writer, clear, !enabled)
+            }));
+            close |= clear;
+        }
+        if close {
+            self.session.privacy = false;
+            self.session.clearing = false
         }
     }
 }

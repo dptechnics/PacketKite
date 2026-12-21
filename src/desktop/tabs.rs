@@ -10,6 +10,9 @@ pub(super) struct Prompt {
 }
 impl Tab {
     fn modified(&self, s: &Store) -> bool {
+        if let Some(p) = &self.settings {
+            return s.docs.get(p).is_some_and(Collection::profile_dirty);
+        }
         match &self.key {
             Some((p, i)) => s.docs.get(p).is_some_and(|f| f.changed(*i)),
             None => self.draft != Draft::default(),
@@ -60,9 +63,10 @@ impl Desktop {
             return;
         }
         let saving = tab
-            .key
+            .settings
             .as_ref()
-            .is_some_and(|(p, _)| store.docs[p].saving());
+            .or_else(|| tab.key.as_ref().map(|(p, _)| p))
+            .is_some_and(|p| store.docs.get(p).is_some_and(Collection::saving));
         if !tab.modified(store) && !saving {
             self.remove_tab(index, store, ctx);
             return;
@@ -240,8 +244,12 @@ impl Desktop {
     pub(super) fn confirm(&mut self, ctx: &Context, s: &mut Store) {
         if self.quit && self.prompt.is_none() && !s.working() && !self.organize.modal() {
             let dirty = self.tabs.iter().position(|t| {
-                t.key.is_some()
-                    && (t.modified(s) || t.key.as_ref().is_some_and(|(p, _)| s.docs[p].saving()))
+                (t.key.is_some() || t.settings.is_some())
+                    && (t.modified(s)
+                        || t.settings
+                            .as_ref()
+                            .or_else(|| t.key.as_ref().map(|(p, _)| p))
+                            .is_some_and(|p| s.docs.get(p).is_some_and(Collection::saving)))
             });
             if let Some(i) = dirty {
                 self.request_close(i, s, ctx)
@@ -255,7 +263,11 @@ impl Desktop {
         let index = prompt.index;
         let t = &self.tabs[index];
         let key = t.key.clone();
-        let file = key.as_ref().map(|(p, _)| &s.docs[p]);
+        let settings = t.settings.clone();
+        let file = key
+            .as_ref()
+            .map(|(p, _)| &s.docs[p])
+            .or_else(|| settings.as_ref().and_then(|p| s.docs.get(p)));
         let saving = file.is_some_and(Collection::saving);
         if !saving
             && !t.modified(s)
@@ -278,7 +290,7 @@ impl Desktop {
             return;
         }
         let other = key.as_ref().is_some_and(|k| s.other(self.id, k));
-        let revision = t.generation(s);
+        let revision = file.map_or(0, |f| f.generation);
         let stale = prompt.revision != revision || other != prompt.other;
         if stale {
             prompt.revision = revision;
@@ -290,7 +302,7 @@ impl Desktop {
         let mut discard = false;
         Modal::new(Id::unique("confirm-close")).show(ctx, |ui| {
             ui.set_width(455.);
-            if let Some((path, id)) = &key {
+            if settings.is_some(){ui.heading("Save collection settings?");ui.label("Save includes all pending edits. Discard resets shared settings in every window.");}else if let Some((path, id)) = &key {
                 let f = &s.docs[path];
                 let name = &f.doc.entries[*id].name;
                 let duplicate = f.doc.entries.iter().enumerate().any(|(i,e)| i!=*id && e.name==*name);
@@ -320,11 +332,11 @@ impl Desktop {
             ui.add_space(12.);
             ui.horizontal_wrapped(|ui| {
                 ui.add_enabled_ui(!saving && !stale, |ui| {
-                    if key.is_some() {
+                    if key.is_some()||settings.is_some() {
                         let label = heading("Save Collection").color(Color32::WHITE);
                         save = ui.add(Button::new(label).fill(style::TEAL)).clicked();
                     }else{save=ui.button("Save Request").clicked();}
-                    discard = ui.button(if key.is_some() { "Discard Request Changes" } else { "Discard Request" }).clicked();
+                    discard = ui.button(if settings.is_some(){"Discard Settings"}else if key.is_some() { "Discard Request Changes" } else { "Discard Request" }).clicked();
                 });
                 cancel |= ui.button("Cancel").clicked();
             });
@@ -334,6 +346,13 @@ impl Desktop {
             return;
         }
         if discard {
+            if let Some(p) = &settings
+                && let Some(f) = s.docs.get_mut(p)
+            {
+                f.edits.profile = None;
+                f.generation += 1;
+                s.wake()
+            }
             if let Some((p, id)) = key
                 && let Some(f) = s.docs.get_mut(&p)
             {
@@ -345,13 +364,13 @@ impl Desktop {
             ctx.request_repaint();
             return;
         }
-        if save && key.is_none() {
+        if save && key.is_none() && settings.is_none() {
             self.first_save(index, true, s);
             ctx.request_repaint();
             return;
         }
         if save
-            && let Some((p, _)) = key
+            && let Some(p) = settings.or_else(|| key.map(|k| k.0))
             && let Some(f) = s.docs.get_mut(&p)
         {
             f.save(ctx);
