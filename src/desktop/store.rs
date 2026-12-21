@@ -20,7 +20,7 @@ pub(super) struct Binding {
 #[derive(Default)]
 pub(crate) struct Store {
     pub(super) vault: super::vault::Vault,
-    jars: HashMap<PathBuf, packetkite::access::SharedJar>,
+    pub(super) jars: HashMap<PathBuf, packetkite::access::SharedJar>,
     pub(super) privacy: super::session::Privacy,
     pub(super) writer_session: super::session::Writer,
     pub(super) ops: super::operations::Operations,
@@ -70,6 +70,13 @@ impl Store {
                     .views
                     .values()
                     .any(|v| v.expanded.contains(p) || v.keys.iter().any(|(path, _)| path == p))
+        });
+        // Keep only session state when a collection is no longer in use.
+        self.jars.retain(|_, jar| {
+            Arc::strong_count(jar) > 1
+                || jar.try_lock().map_or(true, |j| {
+                    j.disabled || j.store.iter_unexpired().next().is_some()
+                })
         });
     }
     pub(super) fn add(&mut self, entry: Reference, ctx: &Context) {

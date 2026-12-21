@@ -85,7 +85,16 @@ pub struct Tls {
     pub duration: Duration,
 }
 
-#[derive(Debug)]
+// Response bytes may echo a credential even on a seemingly ordinary endpoint.
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .field("bytes", &self.bytes)
+            .finish_non_exhaustive()
+    }
+}
+
 pub struct Reply {
     pub sensitive: bool,
     pub omitted: bool,

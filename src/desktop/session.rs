@@ -883,6 +883,15 @@ mod tests {
                 wire
             });
             assert!(response.as_ref().unwrap().sensitive);
+            let debug = format!("{response:?}");
+            for secret in [
+                secret,
+                "cHJvYmU6Y2FuYXJ5LTcyYmMz",
+                "issued-51f99",
+                "jar-2876",
+            ] {
+                assert!(!debug.contains(secret));
+            }
             match *kind {
                 "basic" => assert!(wire.contains("Basic cHJvYmU6Y2FuYXJ5LTcyYmMz")),
                 "apikey" => assert!(wire.contains("?probe=canary-72bc3")),

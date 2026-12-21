@@ -249,9 +249,10 @@ def measure():
                 writer.writerow(["cycle", "phase", "private_ws", "private_bytes", "handles",
                                  "views", "documents", "watchers", "directories", "jobs",
                                  "cached_rows", "global_refs", "preview_bytes"] +
+                                (["jars", "credentials"] if "--extended-counts" in sys.argv else []) +
                                 (["allocations", "small_bytes", "large_bytes"] if profile else []) +
                                 (["surface_state", "surface_type", "region_bytes", "gdi"] if ownership else []))
-                for cycle in range(1, 101):
+                for cycle in range(1, 1001 if "--thousand" in sys.argv else 101):
                     command("--new-window")
                     command(files[0])
                     for loaded in (1, 0):

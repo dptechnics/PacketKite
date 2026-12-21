@@ -117,6 +117,12 @@ pub(super) struct Prompt {
 }
 pub(super) type Inbox = std::sync::mpsc::Receiver<Prompt>;
 impl Vault {
+    #[cfg(feature = "review")]
+    pub(super) fn count(&self) -> usize {
+        self.cache
+            .lock()
+            .map_or(0, |c| c.values.len() + c.forgotten.len())
+    }
     pub(super) async fn forget(self, path: PathBuf, name: String) -> Result<(), String> {
         let _guard = self.gate.lock().await;
         let id = identity(&path, &name);
@@ -404,6 +410,14 @@ mod tests {
         }
     }
     fn start(v: &Vault, path: &str, port: u16) -> (Inbox, JoinHandle<Result<Answers, String>>) {
+        start_host(v, path, "127.0.0.1", port)
+    }
+    fn start_host(
+        v: &Vault,
+        path: &str,
+        host: &str,
+        port: u16,
+    ) -> (Inbox, JoinHandle<Result<Answers, String>>) {
         let p = Profile {
             variables: vec![Variable {
                 name: "auth".into(),
@@ -413,7 +427,7 @@ mod tests {
             ..Default::default()
         };
         let d = Draft {
-            url: format!("http://127.0.0.1:{port}/?x={{{{auth}}}}"),
+            url: format!("http://{host}:{port}/?x={{{{auth}}}}"),
             ..Default::default()
         };
         let op = Operation::prepare(&d, &p, &[]).unwrap();
@@ -474,6 +488,11 @@ mod tests {
         let v = reboot();
         let (_rx, loaded) = start(&v, "original", 80);
         assert_eq!(loaded.await.unwrap().unwrap()["auth"], "fixture-6cfbc4");
+        let (rx, task) = start_host(&v, "original", "localhost", 80);
+        let changed = prompt(&rx).await;
+        assert!(changed.fields[0].changed);
+        drop(changed);
+        assert!(task.await.unwrap().is_err());
         for (path, port) in [("copy", 80), ("saved-as", 80), ("original", 81)] {
             let (rx, task) = start(&v, path, port);
             let p = prompt(&rx).await;

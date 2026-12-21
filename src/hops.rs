@@ -146,9 +146,7 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
             {
                 return Err("Unsafe redirect".into());
             }
-            if url.scheme() == "https" && next.scheme() == "http" {
-                return Err("HTTPS downgrade blocked".into());
-            }
+            prevent_downgrade(&url, &next)?;
             changed_origin |= url.origin() != next.origin();
             if changed_origin && (private || template.headers().keys().any(|k| k != header::HOST)) {
                 return Err(
@@ -204,4 +202,19 @@ pub(super) fn sensitive(s: &str) -> bool {
     ]
     .iter()
     .any(|key| s.contains(key))
+}
+
+fn prevent_downgrade(from: &Url, to: &Url) -> Result<(), String> {
+    if from.scheme() == "https" && to.scheme() == "http" {
+        return Err("HTTPS downgrade blocked".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn https_never_redirects_to_cleartext() {
+    let from = Url::parse("https://localhost:9001/").unwrap();
+    let to = Url::parse("http://localhost:9001/").unwrap();
+    assert!(prevent_downgrade(&from, &to).is_err());
+    assert!(prevent_downgrade(&to, &from).is_ok());
 }

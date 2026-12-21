@@ -160,3 +160,33 @@ to separate empty directories. Run `cargo test --release --locked --test
 persistence --test access` and pass the resulting files to
 `python -B offline/check_postman.py`. See [architecture](../ARCHITECTURE.md)
 for credential scope and [privacy controls](../README.md#sessions-and-privacy).
+
+## Final M2c consolidation review
+
+The follow-up on `26168766ba68e4561fb3f4bad68df84c5679dd8c`
+exercised 14 cross-origin redirect cases (host change or port change
+with Basic, Bearer, header or query API key, Digest, manual Authorization
+or a protected query variable). The second loopback listener received
+no request. An isolated policy test rejected HTTPS downgrade. Mock vault
+coverage now includes a hostname change in addition to port and file changes.
+
+The existing shutdown, no-replay, literal preservation, cookie boundary
+and authentication tests ran again. Additional assertions inspected
+Debug output, queued file writes, save conflict diagnostics and surviving
+temporary files. Response Debug now exposes only status and byte count.
+Transient filesystem writes are assessed by reviewing the writer inputs
+and scanning completed test directories. No OS-wide file tracing was used.
+
+The store previously retained an empty jar per distinct path even when
+the document had been released. It now releases unused empty enabled
+jars. A regression with 1,000 different paths retains only a disabled
+jar, a populated jar and an outstanding reference, then drops the last
+of those when released. Session cookies still survive closing a window.
+
+The extended ownership run uses this correction, plus jar and credential
+counters, in a separate immutable review executable. Reproduce with
+`python -B tools/workspace_windows.py --m2c --extended-counts --thousand
+--regions --ownership --stability 7`. The extended data belongs to
+the subsequent TLS measurement report. The regular regression runs
+passed 75 software and 74 glow tests. The opt-in credential write test
+was left out of the follow-up.

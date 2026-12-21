@@ -588,13 +588,15 @@ pub(crate) fn sample(shared: &super::Shared) -> std::io::Result<()> {
             };
             loop {
                 std::thread::sleep(Duration::from_millis(50));
-                let (views, rows, entries) = {
+                let (views, rows, entries, jars, credentials) = {
                     let Some(store) = weak.upgrade() else { return };
                     let Ok(s) = store.try_lock() else { continue };
                     (
                         s.views.len(),
                         s.docs.values().map(|d| d.rows.len()).sum::<usize>(),
                         s.global.len(),
+                        s.jars.len(),
+                        s.vault.count(),
                     )
                 };
                 let load = |v: &AtomicU64| v.load(Ordering::Relaxed);
@@ -605,7 +607,7 @@ pub(crate) fn sample(shared: &super::Shared) -> std::io::Result<()> {
                 };
                 if writeln!(
                     log,
-                    "{views},{},{},{},{},{rows},{entries},{}{extra}",
+                    "{views},{},{},{},{},{rows},{entries},{},{jars},{credentials}{extra}",
                     packetkite::document::live_documents(),
                     load(&WATCHERS),
                     load(&DIRS),

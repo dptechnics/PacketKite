@@ -335,7 +335,16 @@ mod tests {
         file.select(0);
         let mut p = file.doc.profile.clone();
         p.variables.remove(0);
+        p.variables.push(packetkite::document::profile::Variable {
+            name: "private".into(),
+            ask: true,
+            ..Default::default()
+        });
+        file.edits.get_mut(&0).unwrap().headers[0].value = "{{private}}".into();
         file.edits.profile = Some(Box::new(p));
+        let answers =
+            packetkite::access::Answers::from([("private".into(), "queued-canary-6342".into())]);
+        let _plan = file.plan(0, true).unwrap().finish(&answers, None).unwrap();
         file.save(&ctx);
         file.edits.get_mut(&0).unwrap().headers[0].value = "queued".into();
         file.save(&ctx);
@@ -348,7 +357,35 @@ mod tests {
         .await
         .unwrap();
         assert!(file.failure.is_none() && !file.dirty());
-        let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        file.edits.get_mut(&0).unwrap().headers[0].value = "{{private}}".into();
+        let _plan = file.plan(0, true).unwrap().finish(&answers, None).unwrap();
+        fs::write(&path, "external").unwrap();
+        file.save(&ctx);
+        timeout(Duration::from_secs(3), async {
+            while file.saving() {
+                sleep(Duration::from_millis(3)).await;
+                file.poll(&ctx);
+            }
+        })
+        .await
+        .unwrap();
+        assert!(file.failure.is_some());
+        assert!(!saved.to_string().contains("queued-canary-6342"));
+        assert!(
+            !file
+                .failure
+                .as_ref()
+                .unwrap()
+                .contains("queued-canary-6342")
+        );
+        for f in fs::read_dir(temp.path()).unwrap() {
+            assert!(
+                !fs::read_to_string(f.unwrap().path())
+                    .unwrap()
+                    .contains("queued-canary-6342")
+            );
+        }
         assert_eq!(saved["variable"][0], source["variable"][1]);
         assert_eq!(file.doc.entries[0].draft.headers[0].value, "queued");
     }

@@ -378,3 +378,53 @@ async fn release_access_measurements() {
     }
     println!("10000 jar lookups {:?}", start.elapsed());
 }
+
+#[tokio::test]
+async fn protected_redirect_matrix_never_reaches_second_listener() {
+    let from = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let to = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    for host in ["localhost", "127.0.0.1"] {
+        let redirect = format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{host}:{}/other\r\nContent-Length: 0\r\n\r\n",
+            to.local_addr().unwrap().port()
+        );
+        for kind in [
+            "basic",
+            "bearer",
+            "apikey",
+            "query",
+            "digest",
+            "manual",
+            "protected",
+        ] {
+            let mut d = draft(&format!("http://{}/start", from.local_addr().unwrap()));
+            d.redirects = true;
+            match kind {
+                "manual" => d.headers.push(Header {
+                    key: "Authorization".into(),
+                    value: "Bearer synthetic-86fa".into(),
+                    disabled: false,
+                }),
+                "protected" => d.url.push_str("?private={{token}}"),
+                "query" => {
+                    let mut a = auth("apikey");
+                    a.query = true;
+                    d.auth = Some(Box::new(a));
+                }
+                other => d.auth = Some(Box::new(auth(other))),
+            }
+            let (r, _) = tokio::join!(
+                transport::send(plan(&d, None).unwrap()),
+                serve(&from, &redirect)
+            );
+            let error = r.unwrap_err();
+            assert!(error.contains("origin"));
+            assert!(!error.contains("m2c-test-c4ef") && !error.contains("synthetic-86fa"));
+        }
+    }
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), to.accept())
+            .await
+            .is_err()
+    );
+}

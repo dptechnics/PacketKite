@@ -1242,3 +1242,22 @@ async fn shared_access_uses_own_jar_while_save_fails_and_cancel_still_works() {
     assert!(right.tabs[1].active.is_none());
     assert!(matches!(&right.tabs[1].reply,Some(Err(e)) if e=="Cancelled"));
 }
+
+#[test]
+fn release_unused_jars_without_losing_session_state() {
+    let mut store = Store::default();
+    for i in 0..1000 {
+        store.jars.entry(PathBuf::from(i.to_string())).or_default();
+    }
+    store.jars[Path::new("0")].lock().unwrap().disabled = true;
+    store.jars[Path::new("1")]
+        .lock()
+        .unwrap()
+        .receive(&url::Url::parse("https://localhost/").unwrap(), "a=one");
+    let held = store.jars[Path::new("2")].clone();
+    store.collect();
+    assert_eq!(store.jars.len(), 3);
+    drop(held);
+    store.collect();
+    assert_eq!(store.jars.len(), 2);
+}
