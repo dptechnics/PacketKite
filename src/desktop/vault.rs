@@ -64,7 +64,7 @@ fn save_batch(backend: &dyn Backend, writes: &[(String, String)]) -> Result<bool
     }
     Ok(true)
 }
-fn identity(path: &Path, name: &str) -> String {
+pub(super) fn identity(path: &Path, name: &str) -> String {
     use aws_lc_rs::digest::{Context as Hash, SHA256};
     let mut hash = Hash::new(&SHA256);
     hash.update(path.as_os_str().as_encoded_bytes());
@@ -109,6 +109,7 @@ struct Field {
     changed: bool,
 }
 pub(super) struct Prompt {
+    authorization: Option<String>,
     collection: String,
     origin: String,
     fields: Vec<Field>,
@@ -117,7 +118,7 @@ pub(super) struct Prompt {
 }
 pub(super) type Inbox = std::sync::mpsc::Receiver<Prompt>;
 impl Vault {
-    #[cfg(feature = "review")]
+    #[cfg(all(feature = "review", feature = "software"))]
     pub(super) fn count(&self) -> usize {
         self.cache
             .lock()
@@ -201,6 +202,7 @@ impl Vault {
         while !fields.is_empty() {
             let (send, recv) = oneshot::channel();
             tx.send(Prompt {
+                authorization: None,
                 collection: collection.into(),
                 origin: op.origin.clone(),
                 fields,
@@ -274,7 +276,14 @@ impl Tab {
             "Destination changed. Verify this origin before entering another value.";
         Modal::new(Id::unique("protected values")).show(ctx, |ui| {
             ui.set_width(452.);
-            ui.heading("Ask on use");
+            ui.heading(if p.authorization.is_some() {
+                "Approve TLS settings for this send"
+            } else {
+                "Ask on use"
+            });
+            if let Some(text) = &p.authorization {
+                ui.colored_label(ui.visuals().warn_fg_color, text);
+            }
             ui.label(heading(&p.collection));
             ui.weak(format!("Sending to {}", p.origin));
             if p.error {
@@ -284,7 +293,11 @@ impl Tab {
                 for f in &mut p.fields {
                     ui.push_id(&f.name, |ui| {
                         ui.separator();
-                        ui.label(&f.name);
+                        ui.label(if f.name.starts_with('\0') {
+                            "Private key password"
+                        } else {
+                            &f.name
+                        });
                         ui.horizontal(|ui| {
                             ui.add(
                                 TextEdit::singleline(&mut f.value)
@@ -335,22 +348,76 @@ impl Tab {
     pub(super) fn start_access(&mut self, ctx: &Context, op: Operation, f: Option<&Collection>) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.inbox = Some(rx);
-        let source = f.map(|f| {
+        let (vault, jar, path, name, pool) = if let Some(f) = f {
             (
                 f.vault.clone(),
-                f.jar.clone(),
+                Some(f.jar.clone()),
                 f.doc.path.clone(),
                 f.doc.name.clone(),
+                f.pool.clone(),
             )
-        });
+        } else {
+            (
+                self.tls_controls
+                    .vault
+                    .get_or_insert_with(Default::default)
+                    .clone(),
+                None,
+                PathBuf::new(),
+                "Temporary request".into(),
+                self.pool.clone(),
+            )
+        };
+        let trace = self.inspector.trace.clone();
         let ui = ctx.clone();
         self.active = Some(Job::spawn(ctx, async move {
-            let (answers, jar) = if let Some((vault, jar, path, name)) = source {
-                (vault.resolve(&path, &name, &op, tx, ui).await?, Some(jar))
-            } else {
-                (Answers::new(), None)
-            };
-            transport::send(op.finish(&answers, jar)?).await
+            let mut op = op;
+            let mut files = packetkite::tls::Files::default();
+            let origin = op.origin.clone();
+            if op.tls.restricted() {
+                let owner = path.clone();
+                let policy = op.tls.clone();
+                files = tokio::task::spawn_blocking(move || tls_ui::files(&owner, &policy))
+                    .await
+                    .map_err(|_| "Local TLS bindings unavailable")??;
+                let mut lines = vec![];
+                if let Some(w) = op.tls.insecure() {
+                    lines.push(w.to_string())
+                }
+                for (label, file) in [
+                    ("Trust CA", &files.ca),
+                    ("Client certificate", &files.cert),
+                    ("Private key", &files.key),
+                ] {
+                    if let Some(file) = file {
+                        lines.push(format!("{label} · {}", file.display()))
+                    }
+                }
+                let (send, recv) = oneshot::channel();
+                tx.send(Prompt {
+                    authorization: Some(lines.join("\n")),
+                    collection: name.clone(),
+                    origin: origin.clone(),
+                    fields: vec![],
+                    error: false,
+                    send: Some(send),
+                })
+                .map_err(|_| "Cancelled")?;
+                ui.request_repaint();
+                recv.await.map_err(|_| "Cancelled")?;
+            }
+            let password = op.tls.client_auth() && op.tls.password == Some(true);
+            let id = tls_ui::password_id(&op.tls);
+            if password {
+                op.required.insert(id.clone());
+            }
+            let mut answers = vault.resolve(&path, &name, &op, tx, ui).await?;
+            if password {
+                files.password = answers.remove(&id).map(zeroize::Zeroizing::new);
+            }
+            let mut plan = op.finish(&answers, jar)?;
+            plan.bind_tls(origin, files, trace, Some(pool));
+            transport::send(plan).await
         }));
     }
 }
@@ -359,15 +426,25 @@ impl Tab {
 pub(super) fn example_prompt(tab: &mut Tab, ctx: &Context) {
     tab.active = Some(Job::spawn(ctx, std::future::pending()));
     tab.prompt = Some(Prompt {
+        authorization: None,
         collection: "PacketKite loopback".into(),
-        origin: "http://127.0.0.1:18080".into(),
-        fields: ["api_token", "device_key"]
-            .into_iter()
-            .map(|name| Field {
-                name: name.into(),
-                ..Default::default()
-            })
-            .collect(),
+        origin: if std::env::var("KITE_SCENE").as_deref() == Ok("password-tls") {
+            "https://localhost:8443"
+        } else {
+            "http://127.0.0.1:18080"
+        }
+        .into(),
+        fields: if std::env::var("KITE_SCENE").as_deref() == Ok("password-tls") {
+            vec!["Private key password"]
+        } else {
+            vec!["api_token", "device_key"]
+        }
+        .into_iter()
+        .map(|name| Field {
+            name: name.into(),
+            ..Default::default()
+        })
+        .collect(),
         error: false,
         send: None,
     });

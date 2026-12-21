@@ -12,6 +12,7 @@ pub(super) fn editor(
     busy: bool,
     entry: Option<&Entry>,
     profile: Option<&packetkite::document::profile::Profile>,
+    controls: &mut super::tls_ui::Controls,
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let c = colors(ui);
@@ -184,6 +185,14 @@ pub(super) fn editor(
     bar.selectable_value(&mut page, 1, format!("Parameters  {}", draft.params.len()));
     bar.selectable_value(&mut page, 0, format!("Headers  {}", draft.headers.len()));
     bar.selectable_value(&mut page, 2, "Authorization");
+    bar.selectable_value(&mut page, 3, "TLS");
+    #[cfg(feature = "review")]
+    if matches!(
+        std::env::var("KITE_SCENE").as_deref(),
+        Ok("inherit-tls" | "override-tls" | "warning-tls")
+    ) {
+        page = 3;
+    }
     ui.data_mut(|d| d.insert_temp(section, page));
     let params = page == 1;
     let fixed = if params {
@@ -191,7 +200,7 @@ pub(super) fn editor(
     } else {
         entry.is_some_and(|e| !e.header_editable)
     };
-    if page != 2 {
+    if page < 2 {
         bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
             add = ui
                 .add_enabled(
@@ -207,8 +216,19 @@ pub(super) fn editor(
     }
     rule(ui, title);
     ui.add_space(4.);
+    if let Some(w) =
+        packetkite::tls::Policy::effective(profile.tls.as_deref(), draft.tls.as_deref()).insecure()
+    {
+        ui.colored_label(ui.visuals().error_fg_color, w);
+    }
     super::auth_ui::hints(ui, draft, profile, at);
-    if page == 2 {
+    if page == 3 {
+        ScrollArea::vertical()
+            .id_salt("request-tls")
+            .show(ui, |ui| {
+                changed |= controls.edit(ui, &mut draft.tls, profile.tls.as_deref(), true);
+            });
+    } else if page == 2 {
         ScrollArea::vertical().id_salt("auth").show(ui, |ui| {
             changed |= super::auth_ui::request(ui, draft, profile, at);
         });

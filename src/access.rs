@@ -100,6 +100,7 @@ pub fn cookie_id(c: &cookie_store::Cookie<'_>) -> (String, String, String) {
 
 #[derive(Default, Clone)]
 pub(crate) struct Options {
+    pub tls: Box<crate::tls::Context>,
     pub digest: Option<(String, String)>,
     pub query: Option<(String, String)>,
     pub jar: Option<SharedJar>,
@@ -109,6 +110,7 @@ pub(crate) struct Options {
 
 /// Preparation discovers referenced names without contacting the credential backend.
 pub struct Operation {
+    pub tls: crate::tls::Policy,
     draft: Draft,
     auth: Auth,
     vars: Vec<crate::document::profile::Variable>,
@@ -138,6 +140,9 @@ impl Resolver<'_> {
             let (name, rest) = tail
                 .split_once("}}")
                 .ok_or("Close the variable placeholder with }}")?;
+            if name.contains('\0') {
+                return Err("Invalid variable name".into());
+            }
             if stack.iter().any(|s| s == name) {
                 return Err("Circular collection variable reference".into());
             }
@@ -193,6 +198,7 @@ impl Operation {
             );
         }
         let mut op = Self {
+            tls: crate::tls::Policy::effective(p.tls.as_deref(), d.tls.as_deref()),
             draft: d.clone(),
             auth: auth.clone(),
             vars: p.variables.clone(),
@@ -201,6 +207,10 @@ impl Operation {
         };
         let (draft, _, required) = op.resolve(None)?;
         op.origin = destination(&draft.url)?;
+        op.tls.validate()?;
+        if op.tls.restricted() && !op.origin.starts_with("https://") {
+            return Err("Use HTTPS for this TLS configuration".into());
+        }
         op.required = required;
         Ok(op)
     }
@@ -217,6 +227,7 @@ impl Operation {
         };
         let mut draft = self.draft.clone();
         draft.auth = None;
+        draft.tls = None;
         let mut auth = self.auth.clone();
         let mut expand = |t: &str| r.expand(t, &mut vec![]);
         // Keep authored separators and escapes. Replacements in one query
@@ -342,6 +353,7 @@ impl Operation {
                 "authorization" | "proxy-authorization" | "cookie" | "x-api-key"
             )
         });
+        opts.tls.policy = self.tls;
         plan.1 = opts;
         Ok(plan)
     }

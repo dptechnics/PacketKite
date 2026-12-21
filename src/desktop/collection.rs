@@ -9,6 +9,7 @@ use std::sync::Arc;
 type Saved = Result<Option<(Document, Edits)>, String>;
 
 pub(super) struct Collection {
+    pub(super) pool: packetkite::transport::Pool,
     pub(super) jar: SharedJar,
     pub(super) vault: super::vault::Vault,
     pub rows: Vec<super::sidebar::Row>,
@@ -29,6 +30,7 @@ impl Collection {
     }
     pub fn from_arc(doc: Arc<Document>) -> Self {
         Self {
+            pool: Default::default(),
             jar: Default::default(),
             vault: Default::default(),
             structural_error: false,
@@ -205,6 +207,7 @@ impl Collection {
         busy: bool,
         trail: &str,
         skip_scripts: &mut bool,
+        controls: &mut super::tls_ui::Controls,
     ) -> bool {
         let entry = &self.doc.entries[id];
         ui.horizontal(|ui| {
@@ -277,7 +280,9 @@ impl Collection {
         }
         let (send, save, changed) = ui
             .push_id((&self.doc.path, id), |ui| {
-                editor(ui, draft, false, busy, Some(entry), Some(profile))
+                controls.owner.clone_from(&self.doc.path);
+                controls.vault = Some(self.vault.clone());
+                editor(ui, draft, false, busy, Some(entry), Some(profile), controls)
             })
             .inner;
         if changed {

@@ -1,6 +1,6 @@
 # PacketKite
 
-Native HTTP client for Windows, Linux and macOS. M2c authentication, variables and cookies review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
+Native HTTP client for Windows, Linux and macOS. M2d TLS and client certificate review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
 
 ## Appearance
 
@@ -83,6 +83,41 @@ A string URL stays a string until a disabled row or description needs an
 object. A shorthand request that cannot represent the edit reports a save
 error. If raw and structured URLs disagree, choose the intended source before
 sending or saving a URL change. Unrelated edits leave the URL intact.
+
+## HTTPS and client certificates
+
+Open Collection settings → TLS to choose trust roots, protocol bounds
+and a client identity. A request's TLS tab inherits each setting separately.
+Use Reset override for a single field or Reset overrides for all fields.
+Temporary tabs start with the built-in defaults.
+
+- By default both chain validation and hostname checks are on, TLS 1.2
+  and 1.3 are allowed, and the bundled Mozilla roots are trusted.
+  Choose a DER certificate or a PEM bundle to extend trust. **Use custom
+  roots only** excludes all default roots. An invalid bundle blocks Send.
+- For mTLS choose a leaf certificate with its issuers in order, then a
+  separate private key. Use **Private key password · Ask on use** for
+  encrypted PKCS#8. Forget an incorrect password before retrying or replacing
+  the key. Optional device storage uses the same native vault as variables.
+- Review the origin and local filenames before approving each affected
+  send. A disabled check leaves the peer identity unverified. Keep both
+  checks enabled when sending secrets. Cross-origin redirects with a
+  local identity, custom trust or relaxed policy require a separate request.
+- Local paths stay in the user's PacketKite settings under `tls`. Only
+  opaque references and policy travel with a collection. Reselect files
+  after Save As, moving the collection, or opening it on another machine.
+  Removing a selection detaches it. It does not erase the file, previous
+  local binding or a remembered password.
+- Automatic already offers hybrid exchange. Prefer hybrid also offers the
+  supported P-256 and P-384 hybrids. Require hybrid demands TLS 1.3 and
+  rejects a classical result. A classical handshake describes that exchange
+  alone. The server signature and certificate key have separate rows.
+
+Use Response → TLS for the actual handshake, or TLS details on failure.
+Expand a certificate to copy fields and export public PEM or DER.
+Collection settings → TLS → Inspect public certificate works offline.
+Experimental MTC recognition identifies the draft algorithm marker only.
+See [TLS measurements and limits](measurements/TLS.md).
 
 ## Variables, authentication and cookies
 

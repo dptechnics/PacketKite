@@ -1,0 +1,9 @@
+scene,elapsed_us
+connection-tls,15915
+chain-tls,15949
+detail-tls,16623
+mtls-tls,16371
+hybrid-tls,16148
+failure-tls,17584
+dark-tls,16084
+small-tls,16319

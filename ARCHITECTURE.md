@@ -1,4 +1,104 @@
-# PacketKite through M2c
+# PacketKite through M2d
+
+## M2d TLS
+
+### Ownership and configuration
+
+`tls::Policy` is a sparse collection or request overlay. A missing field
+inherits. Explicit false disables inherited client auth. An empty CA
+reference clears inherited custom roots. The portable representation is
+`packetkite.version = 1` with `packetkite.tls` on the collection or
+request. The document adapter patches just this member together with
+other extension edits. It preserves unknown TLS attributes, sibling
+properties and unrelated original bytes. Unsupported settings block Send.
+No environment or global TLS policy is inferred from sidebar state.
+
+`desktop/tls_ui.rs` generates a random 128-bit file token on native file
+selection. The per-user binding filename is a digest of the resolved
+collection path, file role and token. It contains only the user's selected
+path, relative to the collection directory when possible. Windows uses
+the existing PacketKite application settings directory in AppData, macOS
+Application Support and Linux XDG config. Local bindings are private
+plaintext preferences. User profile permissions and local filesystem
+integrity are trusted. A moved collection needs a new binding. Temporary
+requests have a separate empty owner namespace. Ordinary JSON cannot
+supply an arbitrary path, and the CA, certificate and key roles are
+distinct. Per-send confirmation shows the origin and local selections
+before loading file contents, consulting the vault or using relaxed
+checks. Existing references at the same path can survive file replacement.
+Review both the path and the destination, especially for symlinks.
+
+`desktop/vault.rs` uses the resolved origin and a reserved key-password
+identifier containing the key token. Ordinary variable references reject
+the reserved NUL prefix. The user can remember the answer in RAM,
+explicitly request device storage or forget it. Passwords never enter
+the resolver's request substitution map. Files are loaded in blocking
+workers with a 2 MiB limit each. PKCS#8 password derivation is bounded.
+Private file buffers and temporary password strings use zeroize.
+The vault retains session answers, and backend and OS copies may remain
+in memory. There is no guarantee of locked or fully scrubbed RAM.
+
+### Handshake and reuse
+
+Hyper continues to use the serving tokio-rustls stream. The provider
+is rustls 0.23.49 with AWS-LC. The verifier calls rustls/WebPKI path and
+name checks individually, with both on by default. It always delegates
+TLS handshake signature validation to the provider. No retry relaxes
+verification. WebPKI uses the bundled Mozilla trust store, optionally
+augmented or replaced in full by selected CA certificates. Revocation
+checking is unavailable. The adapter checks client validity, linkage,
+issuer signatures and key matching. The server decides client trust.
+An explicit rustls resolver distinguishes a configured key from a selected
+identity. A successful client handshake alone cannot prove application
+authorization.
+
+The original transport used one driver per exchange. A live collection
+or temporary tab now owns at most one idle HTTPS HTTP/1.1 driver, returned
+only after successful body drain. Use consumes the slot. There is no
+automatic retry of a broken connection. The expiry task is canceled with
+the slot after reuse or disposal, with a 15 second idle limit. HTTP/2
+uses a fresh driver and encrypted identities skip pooling. Resumption is
+disabled. No tickets or cross-identity session caches survive. An idle
+connection matches only the exact origin, effective policy and SHA-256
+fingerprint of the selected file contents. Local files are reread on Send
+to detect rotation even with unchanged timestamps. A hit skips parsing
+and handshake. There is no watcher or persistent key cache. A concurrent
+request can open a fresh connection. Redirects re-enter connection
+selection and block origin changes for exceptional TLS contexts.
+The independent policy, configuration and observation code can be used
+by a future WSS connector.
+
+### Evidence and privacy
+
+A per-send trace retains up to 12 HTTPS attempts including Digest retries.
+The verifier captures the peer-provided public chain and check outcomes
+even when validation subsequently fails. Negotiated group, protocol,
+cipher, ALPN and handshake kind come directly from the active connection.
+Signature callbacks record the verified server scheme independently.
+The issuer signature and public key come from X.509. Group classification
+uses rustls NamedGroup values and keeps unknown groups unknown.
+The three provider hybrids are available through the preference selector.
+Required hybrid limits the provider to those groups and TLS 1.3 and checks
+the negotiated group before handing the stream to HTTP.
+
+The inspector parses full details on demand on workers. Public DER bytes
+are shared across inspection and reuse. No inspection request is sent.
+An ordinary prior result retains an allowlisted handshake summary. Local
+trust exceptions, custom roots, mTLS and other sensitive exchanges omit
+the summary. Session files exclude peer DER, remote addresses, private
+key material, passwords and tickets. Historical summaries are labeled.
+
+`tls::certificate::Format` distinguishes X.509, experimental MTC marker,
+malformed marker and unknown. Draft -09 detection compares both algorithm
+identifiers and absent parameters. No MTC proof decoder or trust verifier
+is configured. A detected marker never authorizes a connection. A future
+backend must supply negotiation, proof validation, authenticated trust
+material, policy and endpoint validation before enabling trusted use.
+
+The new direct dependencies are x509-parser with its AWS-LC verifier,
+RustCrypto pkcs8 for PBES2, and zeroize. rcgen generates disposable test
+identities for automated tests and the opt-in review build only.
+See [measurements and specifications](measurements/TLS.md).
 
 ## M2c ownership and dispatch
 
@@ -305,9 +405,9 @@ DESIGN.md governs product behavior. One stable Rust package separates a desktop 
 * desktop owns a temporary GET and one open collection. A selected index refers into shared drafts. Eframe/egui 0.38.1 (MIT or Apache-2.0) provides native input, clipboard and scaling. Start with glow, default fonts, X11 and Wayland. Measure driver overhead before committing to a renderer. rfd (MIT) supplies native file selection.
 * request validates editable templates and builds an owned, immutable outbound snapshot. Runtime data never enters the document.
 * transport uses one two-worker Tokio runtime (1.54.2, MIT). Hyper 1.13.1 (MIT), hyper-util and http-body-util provide HTTP framing, Tokio IO and streamed frames. One active exchange and one bounded preview in this slice. Cancellation drops network work. Completion wakes the event loop.
-* reqwest 0.13.5 (MIT or Apache-2.0) TlsInfo lacks the chain and group required by §2.27. Use tokio-rustls 0.26.6 over rustls 0.23.49 (MIT option) with aws-lc-rs for hybrid exchange and webpki-roots for trust. Inspect the serving stream before HTTP, allowing the same connector boundary for future WSS. No diagnostic replay. No pooling, signature hook or failed handshake chain yet.
+* reqwest 0.13.5 (MIT or Apache-2.0) TlsInfo lacks the chain and group required by §2.27. Use tokio-rustls 0.26.6 over rustls 0.23.49 (MIT option) with aws-lc-rs for hybrid exchange and webpki-roots for trust. Inspect the serving stream before HTTP, allowing the same connector boundary for future WSS. No diagnostic replay. See M2d above for pooling, signature capture and failed-handshake evidence.
 * document indexes JSON token ranges using serde and serde_json. Source bytes and immutable saved revision stay separate from the editable fields. Save snapshots go to blocking workers independently of HTTP. Stage validated patches with tempfile beside the source, compare source bytes again and atomically replace. Serialize writes and keep newer edits dirty. Session storage is separate. No background sync or script runtime.
-* Tests use private copies and ephemeral loopback listeners. rcgen generates local TLS identities only in tests.
+* Tests use private copies and ephemeral loopback listeners. rcgen generates local TLS identities only in tests and review scenes.
 
 See Cargo.lock for resolved versions. Distribution requires a complete transitive notice inventory in M5.
 

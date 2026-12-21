@@ -17,6 +17,8 @@ pub struct Header {
 pub struct Draft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Box<crate::document::profile::Auth>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<Box<crate::tls::Policy>>,
     #[serde(default)]
     pub bypass: bool,
     #[serde(default)]
@@ -36,6 +38,7 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             auth: None,
+            tls: None,
             bypass: false,
             redirects: false,
             method: "GET".into(),
@@ -68,7 +71,7 @@ pub struct Plan(
 impl Draft {
     /// Reject unsupported semantics before scheduling either network or save.
     pub fn plan(&self) -> Result<Plan, String> {
-        if self.auth.is_some() {
+        if self.auth.is_some() || self.tls.is_some() {
             return crate::access::Operation::prepare(self, &Default::default(), &[])?
                 .finish(&Default::default(), None);
         }
@@ -292,7 +295,8 @@ impl PartialEq for Param {
 }
 impl PartialEq for Draft {
     fn eq(&self, b: &Self) -> bool {
-        self.auth == b.auth
+        self.tls == b.tls
+            && self.auth == b.auth
             && self.bypass == b.bypass
             && self.redirects == b.redirects
             && self.method == b.method

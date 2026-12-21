@@ -190,7 +190,10 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
     } else {
         None
     };
-    let mut draft = Draft::default();
+    let mut draft = Draft {
+        tls: profile::read_tls(req),
+        ..Default::default()
+    };
     let auth = profile::Auth::read(req);
     if !auth.kind.is_empty() {
         draft.auth = Some(Box::new(auth))
@@ -361,7 +364,8 @@ impl Document {
         }
         for (&id, draft) in edits.iter() {
             let e = self.entries.get(id).ok_or("Invalid request index")?;
-            if draft.auth != e.draft.auth
+            if draft.tls != e.draft.tls
+                || draft.auth != e.draft.auth
                 || draft.bypass != e.draft.bypass
                 || draft.redirects != e.draft.redirects
             {
@@ -383,6 +387,22 @@ impl Document {
                         patches.push((pos..pos, format!("\"{key}\":{val},")))
                     }
                 };
+                if draft.tls != e.draft.tls {
+                    let ext = node.get("packetkite");
+                    if ext.is_some_and(|n| n.get("version").is_none_or(|v| v.raw != "1")) {
+                        return Err("Unsupported request extension version".into());
+                    }
+                    replace(
+                        "packetkite",
+                        url::fields(
+                            ext.map_or("{}", |n| n.raw),
+                            vec![
+                                ("version", "1".into()),
+                                ("tls", profile::tls_value(draft.tls.as_deref())?),
+                            ],
+                        )?,
+                    );
+                }
                 if draft.auth != e.draft.auth {
                     replace(
                         "auth",

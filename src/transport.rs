@@ -6,7 +6,7 @@ use http_body_util::BodyExt;
 use hyper::{Response, body::Incoming, client::conn};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::{
-    ClientConfig, RootCertStore,
+    RootCertStore,
     pki_types::{CertificateDer, ServerName},
 };
 use std::{
@@ -74,13 +74,14 @@ fn preview_budget_is_shared_and_released() {
 }
 
 /// Evidence from the very stream handed to Hyper. Missing values remain unknown.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Tls {
+    pub evidence: crate::tls::Evidence,
     pub protocol: Option<rustls::ProtocolVersion>,
     pub cipher: Option<rustls::CipherSuite>,
     pub group: Option<rustls::NamedGroup>,
     pub alpn: Option<Vec<u8>>,
-    pub chain: Vec<CertificateDer<'static>>,
+    pub chain: Arc<[CertificateDer<'static>]>,
     pub handshake: Option<rustls::HandshakeKind>,
     pub duration: Duration,
 }
@@ -96,6 +97,7 @@ impl std::fmt::Debug for Reply {
 }
 
 pub struct Reply {
+    pub history: Option<crate::tls::Summary>,
     pub sensitive: bool,
     pub omitted: bool,
     pub timestamp: u64,
@@ -113,6 +115,8 @@ pub struct Reply {
 /// Metadata of a previous result. Does not include transport handles or a send plan.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Previous {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handshake: Option<crate::tls::Summary>,
     #[serde(default)]
     pub omitted: bool,
     pub timestamp: u64,
@@ -147,6 +151,14 @@ impl Reply {
             })
             .collect();
         Previous {
+            handshake: if self.sensitive {
+                None
+            } else {
+                self.tls
+                    .as_ref()
+                    .map(|t| t.evidence.summary.clone())
+                    .or_else(|| self.history.clone())
+            },
             omitted: self.sensitive || self.omitted,
             timestamp: self.timestamp,
             status: self.status.as_u16(),
@@ -198,6 +210,7 @@ impl Previous {
             _ => return Err("Unknown HTTP version".into()),
         };
         Ok(Reply {
+            history: self.handshake.clone(),
             omitted: self.omitted,
             sensitive: self.omitted,
             timestamp: self.timestamp,
@@ -226,11 +239,12 @@ pub async fn send(plan: Plan) -> Result<Reply, String> {
 async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     let start = Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-    let (mut response, tls, _driver, sensitive) =
+    let (mut response, tls, driver, sensitive) =
         tokio::time::timeout_at(deadline, hops::run(plan, roots))
             .await
             .map_err(|_| "Timed out waiting for response")??;
     let mut reply = Reply {
+        history: None,
         sensitive,
         omitted: false,
         timestamp: std::time::SystemTime::now()
@@ -291,20 +305,105 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     }
     reply.sensitive |= hops::sensitive(&reply.headers)
         || hops::sensitive(&String::from_utf8_lossy(&reply.preview));
+    if reply.interrupted.is_none() {
+        driver.recycle();
+    }
     reply.elapsed = start.elapsed();
     Ok(reply)
 }
 
-struct Driver(tokio::task::JoinHandle<Result<(), hyper::Error>>);
-impl Drop for Driver {
+type Http1 = conn::http1::SendRequest<http_body_util::Empty<hyper::body::Bytes>>;
+struct Task(tokio::task::JoinHandle<Result<(), hyper::Error>>);
+impl Drop for Task {
     fn drop(&mut self) {
         self.0.abort()
     }
+}
+#[derive(PartialEq)]
+struct Key {
+    origin: String,
+    policy: crate::tls::Policy,
+    files: [u8; 32],
+}
+struct Expiry(tokio::task::JoinHandle<()>);
+impl Drop for Expiry {
+    fn drop(&mut self) {
+        self.0.abort()
+    }
+}
+struct Idle {
+    _expiry: Expiry,
+    key: Key,
+    tx: Http1,
+    task: Task,
+    tls: Tls,
+    since: Instant,
+}
+/// One optional idle HTTP/1.1 TLS connection. Owned by one live collection or tab.
+#[derive(Clone, Default)]
+pub struct Pool(Arc<std::sync::Mutex<Option<Box<Idle>>>>);
+struct Driver {
+    _task: Task,
+    reuse: Option<(Pool, Key, Http1, Tls)>,
+}
+impl Driver {
+    fn recycle(self) {
+        if let Some((pool, key, tx, tls)) = self.reuse
+            && !tx.is_closed()
+        {
+            let since = Instant::now();
+            let weak = Arc::downgrade(&pool.0);
+            let timer = tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(15)).await;
+                if let Some(slot) = weak.upgrade()
+                    && let Ok(mut s) = slot.lock()
+                    && s.as_ref().is_some_and(|i| i.since == since)
+                {
+                    s.take();
+                }
+            });
+            if let Ok(mut slot) = pool.0.lock() {
+                *slot = Some(Box::new(Idle {
+                    _expiry: Expiry(timer),
+                    key,
+                    tx,
+                    tls,
+                    task: self._task,
+                    since,
+                }));
+            }
+        }
+    }
+}
+impl Plan {
+    /// Attach local inputs after user approval. Portable policy was resolved at Send.
+    pub fn bind_tls(
+        &mut self,
+        origin: String,
+        files: crate::tls::Files,
+        trace: crate::tls::Trace,
+        pool: Option<Pool>,
+    ) {
+        let t = &mut self.1.tls;
+        t.approved_origin = Some(origin);
+        t.files = files;
+        t.trace = trace;
+        t.pool = pool;
+    }
+}
+fn origin_form(request: &mut hyper::Request<http_body_util::Empty<hyper::body::Bytes>>) {
+    *request.uri_mut() = request
+        .uri()
+        .path_and_query()
+        .cloned()
+        .unwrap_or_else(|| hyper::http::uri::PathAndQuery::from_static("/"))
+        .into();
 }
 
 async fn connect(
     plan: Plan,
     roots: RootCertStore,
+    ctx: &crate::tls::Context,
 ) -> Result<(Response<Incoming>, Option<Tls>, Driver), String> {
     let uri = plan.0.uri();
     let host = uri
@@ -314,74 +413,217 @@ async fn connect(
         .to_owned();
     let secure = uri.scheme_str() == Some("https");
     let port = uri.port_u16().unwrap_or(if secure { 443 } else { 80 });
-    let (socket, tls) = timeout(Duration::from_secs(10), async {
-        let socket = TcpStream::connect((host.as_str(), port))
-            .await
-            .map_err(|e| format!("DNS or connection failed: {e}"))?;
-        if !secure {
-            return Ok::<_, String>((socket, None));
-        }
-        let mut config = ClientConfig::builder_with_provider(
-            rustls::crypto::aws_lc_rs::default_provider().into(),
+    let origin = url::Url::parse(&uri.to_string())
+        .map_err(|_| "Invalid destination")?
+        .origin()
+        .ascii_serialization();
+    if ctx.policy.restricted() && (!secure || ctx.approved_origin.as_ref() != Some(&origin)) {
+        return Err("TLS · Review the destination before applying local TLS settings".into());
+    }
+    let dial = || async {
+        timeout(
+            Duration::from_secs(10),
+            TcpStream::connect((host.as_str(), port)),
         )
-        .with_safe_default_protocol_versions()
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-        let name = ServerName::try_from(host).map_err(|_| "Invalid TLS hostname")?;
-        Ok((socket, Some((TlsConnector::from(Arc::new(config)), name))))
-    })
-    .await
-    .map_err(|_| "Connection timed out")??;
-    if let Some((connector, name)) = tls {
-        let start = Instant::now();
-        let stream = timeout(Duration::from_secs(10), connector.connect(name, socket))
+        .await
+        .map_err(|_| "Connection timed out".to_string())?
+        .map_err(|e| format!("DNS or connection failed: {e}"))
+    };
+    if !secure {
+        return issue(plan, dial().await?, None, None)
             .await
-            .map_err(|_| "TLS timed out")?
-            .map_err(|e| format!("TLS handshake failed: {e}"))?;
+            .map_err(|e| format!("HTTP: {e}"));
+    }
+    let name = ServerName::try_from(host.clone()).map_err(|_| "Invalid TLS hostname")?;
+    let p = &ctx.policy;
+    let record = ctx.trace.begin(crate::tls::Evidence {
+        target: origin.clone(),
+        sni: if matches!(name, ServerName::DnsName(_)) {
+            host.clone()
+        } else {
+            "Not sent for IP".into()
+        },
+        local: if p.custom_only == Some(true) {
+            "Custom roots only"
+        } else if p.has_ca() {
+            "Mozilla + custom roots"
+        } else {
+            "Mozilla roots"
+        }
+        .into(),
+        summary: crate::tls::Summary {
+            client: if p.client_auth() {
+                "Configured · not requested"
+            } else {
+                "Off"
+            }
+            .into(),
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let outcome = async {
+        let local = ctx.clone();
+        let material = tokio::task::spawn_blocking(move || crate::tls::Material::load(&local))
+            .await
+            .map_err(|_| "TLS file worker failed")??;
+        let key = Key {
+            origin,
+            policy: p.clone(),
+            files: material.fingerprint(),
+        };
+        let pool = ctx.pool.as_ref().filter(|_| ctx.files.password.is_none());
+        let idle = pool.and_then(|pool| pool.0.lock().ok()?.take());
+        if let Some(mut item) = idle.map(|item| *item)
+            && item.key == key
+            && item.since.elapsed() < Duration::from_secs(15)
+            && item.tx.ready().await.is_ok()
+        {
+            let mut request = plan.0;
+            origin_form(&mut request);
+            item.tls.evidence.summary.reused = true;
+            if let Ok(mut r) = record.lock() {
+                *r = item.tls.evidence.clone();
+            }
+            let res = item
+                .tx
+                .send_request(request)
+                .await
+                .map_err(|_| "Reused connection closed. Review before resending.")?;
+            let reuse = pool
+                .cloned()
+                .map(|pool| (pool, key, item.tx, item.tls.clone()));
+            return Ok((
+                res,
+                Some(item.tls),
+                Driver {
+                    _task: item.task,
+                    reuse,
+                },
+            ));
+        }
+        let local = ctx.clone();
+        let observed = record.clone();
+        let config = tokio::task::spawn_blocking(move || {
+            crate::tls::configure(&local, material, roots, observed)
+        })
+        .await
+        .map_err(|_| "TLS configuration worker failed")??;
+        let socket = dial().await?;
+        if let Ok(mut e) = record.lock() {
+            e.remote = socket
+                .peer_addr()
+                .map(|a| a.to_string())
+                .unwrap_or_default();
+        }
+        let start = Instant::now();
+        let required = p.exchange == Some(crate::tls::Exchange::RequireHybrid);
+        let stream = timeout(
+            Duration::from_secs(10),
+            TlsConnector::from(Arc::new(config)).connect(name, socket),
+        )
+        .await
+        .map_err(|_| "TLS handshake timed out after 10 s")?
+        .map_err(|e| crate::tls::explain(&e, required, &record))?;
         let session = stream.get_ref().1;
-        let tls = Tls {
+        let group = session.negotiated_key_exchange_group().map(|g| g.name());
+        let classification = crate::tls::classify(group);
+        if required && !classification.starts_with("Hybrid") {
+            return Err("Required hybrid key exchange was not negotiated".to_owned());
+        }
+        let mut tls = Tls {
             protocol: session.protocol_version(),
-            cipher: session.negotiated_cipher_suite().map(|s| s.suite()),
-            group: session.negotiated_key_exchange_group().map(|g| g.name()),
+            cipher: session.negotiated_cipher_suite().map(|c| c.suite()),
+            group,
             alpn: session.alpn_protocol().map(Vec::from),
-            chain: session.peer_certificates().unwrap_or_default().to_vec(),
+            chain: record
+                .lock()
+                .map_err(|_| "TLS evidence unavailable")?
+                .chain
+                .clone(),
             handshake: session.handshake_kind(),
             duration: start.elapsed(),
+            evidence: Default::default(),
         };
-        issue(plan, stream, Some(tls))
-            .await
-            .map_err(|e| format!("HTTPS: {e}"))
-    } else {
-        issue(plan, socket, None)
-            .await
-            .map_err(|e| format!("HTTP: {e}"))
+        {
+            let mut e = record.lock().map_err(|_| "TLS evidence unavailable")?;
+            let s = &mut e.summary;
+            s.protocol = tls.protocol.map(|v| format!("{v:?}")).unwrap_or_default();
+            s.cipher = tls.cipher.map(|v| format!("{v:?}")).unwrap_or_default();
+            s.group = group.map(|v| format!("{v:?}")).unwrap_or_default();
+            s.classification = classification.into();
+            s.alpn = tls
+                .alpn
+                .as_ref()
+                .map(|v| String::from_utf8_lossy(v).into_owned())
+                .unwrap_or_default();
+            s.duration = tls.duration;
+            s.resumed = tls
+                .handshake
+                .map(|h| matches!(h, rustls::HandshakeKind::Resumed));
+            if s.client == "Selected for server request" {
+                s.client = "Presented · handshake completed".into();
+            }
+            tls.evidence = e.clone();
+        }
+        let (response, mut tls, driver) =
+            issue(plan, stream, Some(tls), pool.cloned().map(|p| (p, key)))
+                .await
+                .map_err(|err| {
+                    let mut cause = std::error::Error::source(&err);
+                    while let Some(e) = cause {
+                        if let Some(io) = e.downcast_ref::<std::io::Error>()
+                            && io.get_ref().is_some_and(|v| v.is::<rustls::Error>())
+                        {
+                            return crate::tls::explain(io, required, &record);
+                        }
+                        cause = e.source();
+                    }
+                    "Connection ended after TLS handshake, before HTTP response".to_owned()
+                })?;
+        let http = format!("{:?}", response.version());
+        if let Some(t) = tls.as_mut() {
+            t.evidence.http = http.clone()
+        }
+        if let Ok(mut e) = record.lock() {
+            e.http = http;
+        }
+        Ok((response, tls, driver))
     }
+    .await;
+    outcome.map_err(|error: String| {
+        if let Ok(mut e) = record.lock() {
+            e.failure = Some(error.clone());
+        }
+        format!("TLS · {error}")
+    })
 }
 
 async fn issue<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     Plan(mut request, _): Plan,
     stream: S,
     tls: Option<Tls>,
+    pool: Option<(Pool, Key)>,
 ) -> Result<(Response<Incoming>, Option<Tls>, Driver), hyper::Error> {
     let io = TokioIo::new(stream);
     if tls.as_ref().and_then(|t| t.alpn.as_deref()) == Some(b"h2") {
         request.headers_mut().remove(hyper::header::HOST);
         *request.version_mut() = hyper::Version::HTTP_2;
         let (mut tx, conn) = conn::http2::handshake(TokioExecutor::new(), io).await?;
-        let driver = Driver(tokio::spawn(conn));
+        let driver = Driver {
+            _task: Task(tokio::spawn(conn)),
+            reuse: None,
+        };
         Ok((tx.send_request(request).await?, tls, driver))
     } else {
-        *request.uri_mut() = request
-            .uri()
-            .path_and_query()
-            .cloned()
-            .unwrap_or_else(|| hyper::http::uri::PathAndQuery::from_static("/"))
-            .into();
+        origin_form(&mut request);
         let (mut tx, conn) = conn::http1::handshake(io).await?;
-        let driver = Driver(tokio::spawn(conn));
-        Ok((tx.send_request(request).await?, tls, driver))
+        let task = Task(tokio::spawn(conn));
+        let res = tx.send_request(request).await?;
+        let reuse = pool
+            .zip(tls.clone())
+            .map(|((pool, key), t)| (pool, key, tx, t));
+        Ok((res, tls, Driver { _task: task, reuse }))
     }
 }
 #[cfg(test)]
@@ -435,8 +677,19 @@ mod tests {
         .unwrap();
         worker.await.unwrap();
         assert_eq!(reply.preview, b"ok");
+        let meta = reply.previous();
+        let raw = serde_json::to_string(&meta).unwrap();
+        assert!(
+            !raw.contains("127.0.0.1")
+                && !raw.contains("BEGIN CERTIFICATE")
+                && !raw.contains("chain")
+        );
+        let previous: Previous = serde_json::from_str(&raw).unwrap();
+        let restored = previous.restore(&reply.preview[..]).unwrap();
+        assert!(restored.tls.is_none());
+        assert_eq!(restored.history.unwrap().group, "X25519MLKEM768");
         let tls = reply.tls.unwrap();
-        assert_eq!(tls.chain, vec![der]);
+        assert_eq!(tls.chain.as_ref(), &[der]);
         assert_eq!(tls.protocol, Some(rustls::ProtocolVersion::TLSv1_3));
         assert_eq!(tls.alpn.as_deref(), Some(b"http/1.1".as_slice()));
         assert!(tls.cipher.is_some());

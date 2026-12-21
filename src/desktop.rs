@@ -18,8 +18,10 @@ mod auth_ui;
 mod collection;
 #[cfg(feature = "review")]
 mod exercise;
+mod inspector;
 #[cfg(feature = "review")]
 pub mod review;
+mod tls_ui;
 use collection::Collection;
 use packetkite::document::Document;
 
@@ -88,6 +90,9 @@ fn done<T>(job: &mut Option<Job<T>>) -> Option<T> {
 
 #[derive(Default)]
 struct Tab {
+    tls_controls: tls_ui::Controls,
+    inspector: inspector::Inspector,
+    pool: transport::Pool,
     id: u64,
     inbox: Option<vault::Inbox>,
     prompt: Option<vault::Prompt>,
@@ -116,6 +121,7 @@ impl Tab {
         }
     }
     fn dispatch(&mut self, ctx: &Context, mut target: Option<(&mut Collection, usize)>) {
+        self.inspector = Default::default();
         self.previous = None;
         self.reading = None;
         self.reply = None;
@@ -177,12 +183,27 @@ impl Tab {
                 .and_then(|(p, i)| store.docs.get_mut(p).map(|f| (f, *i)));
             let before = file.as_ref().map(|(f, _)| f.generation);
             let send = if let Some((f, id)) = file.as_mut() {
-                f.edit(ui, *id, busy, &self.trail, &mut self.skip_scripts)
+                f.edit(
+                    ui,
+                    *id,
+                    busy,
+                    &self.trail,
+                    &mut self.skip_scripts,
+                    &mut self.tls_controls,
+                )
             } else {
                 ui.label(heading("New request"));
                 ui.add_space(4.);
-                let (send, save, _) =
-                    editor::editor(ui, &mut self.draft, !self.started, busy, None, None);
+                self.tls_controls.vault.get_or_insert_with(Default::default);
+                let (send, save, _) = editor::editor(
+                    ui,
+                    &mut self.draft,
+                    !self.started,
+                    busy,
+                    None,
+                    None,
+                    &mut self.tls_controls,
+                );
                 self.save_as = save
                     || (!popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)));
                 send

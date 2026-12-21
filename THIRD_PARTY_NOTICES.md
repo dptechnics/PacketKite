@@ -1,4 +1,4 @@
-# PacketKite M0 through M2c third-party notices
+# PacketKite M0 through M2d third-party notices
 
 PacketKite is licensed under [GPL-3.0-only](LICENSE). The following direct
 dependencies retain their upstream licenses. Versions come from [Cargo.lock](Cargo.lock).
@@ -25,7 +25,10 @@ Each link opens the corresponding crate's published source and license informati
 | [hyper-util 0.1.22](https://docs.rs/crate/hyper-util/0.1.22/source/) | MIT |
 | [png 0.18.1](https://docs.rs/crate/png/0.18.1/source/) (review feature) | MIT OR Apache-2.0 |
 | [notify 8.2.2](https://docs.rs/crate/notify/8.2.2/source/) | CC0-1.0 |
-| [rcgen 0.14.12](https://docs.rs/crate/rcgen/0.14.12/source/) (tests) | MIT OR Apache-2.0 |
+| [pkcs8 0.10.2](https://docs.rs/crate/pkcs8/0.10.2/source/) | MIT OR Apache-2.0 |
+| [x509-parser 0.18.1](https://docs.rs/crate/x509-parser/0.18.1/source/) | MIT OR Apache-2.0 |
+| [zeroize 1.9.2](https://docs.rs/crate/zeroize/1.9.2/source/) | MIT OR Apache-2.0 |
+| [rcgen 0.14.12](https://docs.rs/crate/rcgen/0.14.12/source/) (tests and opt-in review only) | MIT OR Apache-2.0 |
 | [rfd 0.18.0](https://docs.rs/crate/rfd/0.18.0/source/) | MIT |
 | [rustls 0.23.49](https://docs.rs/crate/rustls/0.23.49/source/) | Apache-2.0 OR ISC OR MIT |
 | [serde 1.0.230](https://docs.rs/crate/serde/1.0.230/source/) | MIT OR Apache-2.0 |

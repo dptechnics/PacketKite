@@ -1,20 +1,29 @@
 # PacketKite handoff
 
-Follow DESIGN.md §7. M2b was approved and fast-forwarded into local master
-at `e0c0101dd4759efd2244d50d0692b8b188589b2b`. Its 60 software tests and
-locked release passed. Stop for architectural and functional review on
-`feature/m2c-auth-variables-cookies`. M2d has not started.
+Follow DESIGN.md §7. Stop for architectural and functional review on
+`feature/m2d-tls-mtls`. Local master contains M2c at
+`e1759d5291d2e85574f2edf3308062b9faa832ca`. M2d is separate.
 
-[M2c evidence and screenshots](measurements/ACCESS.md) cover shared
-variables, Ask on use, credential isolation, auth inheritance, redirects,
-memory-only collection cookies and session privacy. Windows passed 72
-software tests and 71 glow tests plus a separate isolated native credential
-round trip. All 32 positive offline checks passed and three invalid
-controls were rejected. No credential lookup in 42 startup trials.
-Unresolved private commit growth was +4.557 MiB over 100 cycles. macOS,
-Linux and interactive OpenGL remain untested.
+[M2d evidence and captures](measurements/TLS.md) cover TLS inheritance,
+local mTLS bindings, trust checks, isolation, live peer inspection and
+hybrid negotiation with classical authentication. Experimental MTC
+recognition is limited to marker syntax. Windows passed 84 software and
+83 glow tests, both locked builds and nine optimized TLS tests. All 33
+positive offline cases passed and three invalid controls failed as
+expected. Linux, macOS and interactive OpenGL remain unverified.
+
+[Final M2c checks](measurements/ACCESS.md#final-m2c-consolidation-review)
+passed 75 software and 74 glow tests after tightening response diagnostics
+and releasing unused empty cookie jars. The 1,000-cycle ownership review
+found +6.371 MiB private commit, mostly in the first 200 cycles. All
+secondary surfaces were freed and tracked document state cleared.
+The owner of the remaining large allocations is unresolved.
 
 ## Earlier checkpoints
+
+M2b was fast-forwarded into master at
+`e0c0101dd4759efd2244d50d0692b8b188589b2b` after 60 software tests
+and a locked release build.
 
 M2a approved and fast-forwarded into local master at
 `098c42537c9f1baca39684fcf011e54ae44e24d3`. The master software suite

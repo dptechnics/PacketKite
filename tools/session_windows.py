@@ -1,4 +1,4 @@
-"""M2b isolated Win64 release scenarios. Build both binaries as in the measurement report."""
+"""M2b–M2d isolated Win64 release scenarios. Build both binaries as in the measurement report."""
 import copy
 import csv
 import json
@@ -9,11 +9,12 @@ import sys
 import time
 import workspace_windows as win
 
-access = "--access" in sys.argv
-out = Path("measurements/access" if access else "measurements/session")
+tls = "--tls" in sys.argv
+access = tls or "--access" in sys.argv
+out = Path("measurements/tls" if tls else "measurements/access" if access else "measurements/session")
 out.mkdir(parents=True, exist_ok=True)
 prod = win.root
-review = Path(".local/m2c" if access else ".local/m2b").resolve()
+review = Path(".local/m2d" if tls else ".local/m2c" if access else ".local/m2b").resolve()
 base = win.private
 (base / "disposable.flag").touch()
 (base / ".local").mkdir()
@@ -27,6 +28,8 @@ if access:
         dict(key="device_key", value="", description="Device secret")],
         packetkite=dict(version=1, askOnUse=["api_token", "device_key"]),
         auth=dict(type="bearer", bearer=[dict(key="token",value="{{api_token}}",type="string")]))
+    if tls and "--capture" not in sys.argv:
+        doc["packetkite"]["tls"] = dict(client=True,askKeyPassword=True,cert="a"*32,key="b"*32)
     doc["item"][0]["auth"] = dict(type="basic", basic=[
         dict(key="username", value="operator", type="string"),
         dict(key="password", value="{{device_key}}", type="string")])
@@ -82,9 +85,14 @@ def setup(data, count=0, size=0, scene=""):
                 key = scene == "api-key"
                 temp.update(method="GET", auth=dict(kind="apikey" if key else "bearer",
                             user="X-Device-Key" if key else "",secret="synthetic",query=key))
+        if tls and scene != "stacked":
+            doc["current"] = 1 if scene in ("collection-tls","custom-tls","client-tls") else 2 if scene in ("inherit-tls","override-tls","warning-tls") else 0
+            doc["layout"]["ratios"][0] = .72 if scene in ("inherit-tls","override-tls","warning-tls") else .33
+            if scene == "small-tls":
+                doc["layout"].update(size=[1024,700],hidden=True)
         doc["tabs"].append(copy.deepcopy(doc["tabs"][0]))
         doc["tabs"][-1]["kind"]["Temporary"].update(method="GET", url="http://127.0.0.1:18080/status")
-        (profile / "appearance").write_text("Dark" if scene in ("dark","access-dark") else "Light")
+        (profile / "appearance").write_text("Dark" if scene in ("dark","access-dark","dark-tls") else "Light")
     else:
         doc["expanded"] = []
         doc["current"] = 0
@@ -122,6 +130,11 @@ def capture(data):
     if access:
         scenes = ("variables","collection-auth","folder-auth","override","api-key","masked",
                   "ask","cookies","authenticated","privacy","access-dark")
+    if tls:
+        scenes = ("collection-tls","custom-tls","client-tls","password-tls","inherit-tls",
+                  "override-tls","https-tls","connection-tls","chain-tls","detail-tls",
+                  "mtls-tls","hybrid-tls","failure-tls","warning-tls","dark-tls","small-tls")
+    panel_times = []
     for scene in scenes:
         setup(data, size=0 if access else 1, scene=scene)
         process = win.launch("packetkite", KITE_SCENE=scene)
@@ -131,14 +144,21 @@ def capture(data):
             time.sleep(.25)
             shutil.copyfile(image, out / f"{scene}.png")
             image.unlink()
+            if tls and (base / "panel-us.txt").exists():
+                panel_times.append((scene,int((base / "panel-us.txt").read_text())))
+                print("Panel",*panel_times[-1],flush=True)
+                (base / "panel-us.txt").unlink()
             print(scene, flush=True)
         finally:
             # The structured scene intentionally leaves an unsaved synthetic edit.
-            if scene in ("structured","ask","privacy") and process.poll() is None:
+            if (tls or scene in ("structured","ask","privacy")) and process.poll() is None:
                 process.kill()
                 process.communicate()
             else:
                 assert win.stop(process) == 0
+    if tls:
+        with (out / "panel.csv").open("w", newline="") as stream:
+            csv.writer(stream).writerows([("scene","elapsed_us"),*panel_times])
 
 
 def saved_tabs(data, count, catalog):

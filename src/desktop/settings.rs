@@ -49,6 +49,7 @@ use packetkite::{
 };
 #[derive(Default)]
 pub(super) struct PanelState {
+    tls: super::tls_ui::Controls,
     pub page: u8,
     pub at: Vec<usize>,
     forget: Option<Job<Result<(), String>>>,
@@ -78,7 +79,7 @@ impl PanelState {
         let before = file.generation;
         let mut save = false;
         ui.horizontal_wrapped(|ui| {
-            for (i, title) in ["Overview", "Variables", "Authentication", "Cookies"]
+            for (i, title) in ["Overview", "Variables", "Authentication", "Cookies", "TLS"]
                 .iter()
                 .enumerate()
             {
@@ -145,6 +146,19 @@ impl PanelState {
                         auth_ui::preview(ui, effective, &source);
                     });
                 }
+            }
+            4 => {
+                self.tls.owner = path.to_owned();
+                self.tls.vault = Some(file.vault.clone());
+                let profile = file
+                    .edits
+                    .profile
+                    .get_or_insert_with(|| Box::new(file.doc.profile.clone()));
+                ScrollArea::vertical()
+                    .id_salt("collection-tls")
+                    .show(ui, |ui| {
+                        changed = self.tls.edit(ui, &mut profile.tls, None, false);
+                    });
             }
             3 => {
                 if let Ok(mut jar) = file.jar.lock() {

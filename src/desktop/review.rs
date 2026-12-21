@@ -78,6 +78,8 @@ fn fixture(app: &mut Desktop, ctx: &egui::Context, mode: &str) -> tempfile::Temp
 
 use std::time::{Duration, Instant};
 pub struct Probe {
+    lab: Option<super::Job<packetkite::tls::fixture::Lab>>,
+    panel_start: Option<Instant>,
     pub(crate) app: Desktop,
     _temp: Option<tempfile::TempDir>,
     start: Instant,
@@ -157,6 +159,8 @@ impl Probe {
         Self {
             app,
             _temp: temp,
+            lab: None,
+            panel_start: None,
             start,
             mode,
             scene,
@@ -628,6 +632,9 @@ impl Probe {
         if self.scene == "seed" {
             return;
         }
+        if self.scene.ends_with("-tls") && !self.tls_scene(ctx) {
+            return;
+        }
         if self.scene == "switch" {
             if self.reported {
                 return;
@@ -763,5 +770,135 @@ impl Probe {
         if !self.reported {
             ctx.request_repaint_after(Duration::from_millis(80))
         }
+    }
+}
+
+impl Probe {
+    fn tls_scene(&mut self, ctx: &egui::Context) -> bool {
+        use packetkite::{
+            tls::{
+                Exchange, Policy, Version,
+                fixture::{Lab, Scenario},
+            },
+            transport,
+        };
+        let scene = self.scene.as_str();
+        let client = matches!(scene, "client-tls" | "mtls-tls" | "password-tls");
+        let tab = &mut self.app.tabs[self.app.current];
+        if self.steps == 0 {
+            if self.lab.is_none() {
+                self.lab = Some(super::Job::spawn(
+                    ctx,
+                    Lab::start(Scenario {
+                        client,
+                        bad_name: scene == "failure-tls",
+                        ..Default::default()
+                    }),
+                ));
+            }
+            if tab.pending.is_some() {
+                ctx.request_repaint();
+                return false;
+            }
+            if let Some(owner) = tab
+                .settings
+                .as_ref()
+                .or_else(|| tab.key.as_ref().map(|k| &k.0))
+                && !self.app.shared.lock().unwrap().docs.contains_key(owner)
+            {
+                ctx.request_repaint();
+                return false;
+            }
+            let Some(lab) = super::done(&mut self.lab) else {
+                return false;
+            };
+            let owner = tab
+                .settings
+                .clone()
+                .or_else(|| tab.key.as_ref().map(|k| k.0.clone()))
+                .unwrap_or_default();
+            let bind = |role, name: &str| {
+                super::tls_ui::save_binding(&owner, role, &lab.dir.path().join(name)).unwrap()
+            };
+            let mut p = Policy {
+                ca: Some(bind("CA", "Lab Δ root.der")),
+                custom_only: Some(true),
+                ..Default::default()
+            };
+            if client {
+                p.client = Some(true);
+                p.cert = Some(bind("Client certificate", "device.pem"));
+                p.key = Some(bind("Private key", "device.key"));
+            }
+            self.steps = 1;
+            if scene == "password-tls" {
+                tab.draft.url = "https://localhost:8443/devices".into();
+                super::vault::example_prompt(tab, ctx);
+            } else if !owner.as_os_str().is_empty() {
+                let mut store = self.app.shared.lock().unwrap();
+                let file = store.docs.get_mut(&owner).unwrap();
+                let mut profile = file.doc.profile.clone();
+                if scene != "collection-tls" {
+                    profile.tls = Some(Box::new(p));
+                }
+                file.edits.profile = Some(Box::new(profile));
+                tab.panel.page = 4;
+                if let Some((_, id)) = &tab.key {
+                    let draft = file.edits.get_mut(id).unwrap();
+                    draft.url = lab.origin.clone() + "/devices";
+                    draft.parse_url();
+                    if scene != "inherit-tls" {
+                        draft.tls = Some(Box::new(Policy {
+                            min: Some(Version::V13),
+                            client: Some(false),
+                            hostname: (scene == "warning-tls").then_some(false),
+                            exchange: Some(Exchange::RequireHybrid),
+                            ..Default::default()
+                        }));
+                    }
+                }
+            } else {
+                if scene == "hybrid-tls" {
+                    p.exchange = Some(Exchange::RequireHybrid);
+                }
+                tab.draft = packetkite::request::Draft {
+                    url: lab.origin.clone() + "/devices",
+                    tls: Some(Box::new(p.clone())),
+                    ..Default::default()
+                };
+                let mut plan = tab.draft.plan().unwrap();
+                plan.bind_tls(
+                    lab.origin.clone(),
+                    super::tls_ui::files(&owner, &p).unwrap(),
+                    tab.inspector.trace.clone(),
+                    None,
+                );
+                tab.active = Some(super::Job::spawn(ctx, async move {
+                    let result = transport::send(plan).await;
+                    drop(lab);
+                    result
+                }));
+                self.steps = 2;
+            }
+            ctx.request_repaint();
+            return false;
+        }
+        if self.steps == 2 {
+            let Some(reply) = &tab.reply else {
+                return false;
+            };
+            assert_eq!(reply.is_err(), scene == "failure-tls");
+            if scene != "https-tls" {
+                tab.inspector.open = true;
+                self.panel_start = Some(Instant::now());
+            }
+            self.steps = 3;
+            ctx.request_repaint();
+            return false;
+        }
+        if let Some(t) = self.panel_start.take() {
+            std::fs::write("panel-us.txt", t.elapsed().as_micros().to_string()).unwrap();
+        }
+        true
     }
 }

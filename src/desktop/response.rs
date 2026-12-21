@@ -59,6 +59,12 @@ impl Tab {
                     },
                     e,
                 );
+                if !self.inspector.trace.snapshots().is_empty() {
+                    ui.toggle_value(&mut self.inspector.open, "TLS details");
+                    if self.inspector.open {
+                        self.inspector.show(ui, None);
+                    }
+                }
                 return;
             }
         };
@@ -128,10 +134,18 @@ impl Tab {
                 ui.colored_label(c.accent, "Previous result")
                     .on_hover_text(format!("Received at {} s since Unix epoch", r.timestamp));
             }
-            let body = ui.selectable_value(&mut self.headers, false, "Body");
-            let headers = ui.selectable_value(&mut self.headers, true, "Headers");
-            if body.changed() || headers.changed() {
-                self.page = 0;
+            if r.tls.is_some() || r.history.is_some() {
+                ui.toggle_value(&mut self.inspector.open, "TLS");
+            }
+            for (headers, label) in [(false, "Body"), (true, "Headers")] {
+                if ui
+                    .selectable_label(!self.inspector.open && self.headers == headers, label)
+                    .clicked()
+                {
+                    self.headers = headers;
+                    self.inspector.open = false;
+                    self.page = 0;
+                }
             }
             if r.bytes > r.preview.len() as u64 {
                 if r.preview.len() == super::transport::PREVIEW {
@@ -144,6 +158,10 @@ impl Tab {
                 }
             }
         });
+        if self.inspector.open {
+            self.inspector.show(ui, r.history.as_ref());
+            return;
+        }
         let bytes = if self.headers {
             r.headers.as_bytes()
         } else {

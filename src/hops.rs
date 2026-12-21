@@ -66,19 +66,20 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
             .path_and_query()
             .map_or("/", |v| v.as_str())
             .to_owned();
-        let (response, tls, driver) = connect(Plan(req, Default::default()), roots.clone())
-            .await
-            .map_err(|e| {
-                if private {
-                    if e.contains("DNS") {
-                        "DNS or connection failed".to_owned()
+        let (response, tls, driver) =
+            connect(Plan(req, Default::default()), roots.clone(), &opts.tls)
+                .await
+                .map_err(|e| {
+                    if private && !e.starts_with("TLS ·") {
+                        if e.contains("DNS") {
+                            "DNS or connection failed".to_owned()
+                        } else {
+                            "Protected HTTP exchange failed".to_owned()
+                        }
                     } else {
-                        "Protected HTTP exchange failed".to_owned()
+                        e
                     }
-                } else {
-                    e
-                }
-            })?;
+                })?;
         let headers = response.headers();
         if headers.contains_key(header::SET_COOKIE) {
             private = true;
@@ -148,6 +149,9 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
             }
             prevent_downgrade(&url, &next)?;
             changed_origin |= url.origin() != next.origin();
+            if changed_origin && opts.tls.policy.restricted() {
+                return Err("TLS settings are scoped to the original destination".into());
+            }
             if changed_origin && (private || template.headers().keys().any(|k| k != header::HOST)) {
                 return Err(
                     "Redirect paused before sending credentials or headers to another origin"
@@ -181,7 +185,12 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
                     | "password"
             )
         }) || url.query_pairs().any(|(k, _)| sensitive(&k));
-        return Ok((response, tls, driver, private));
+        return Ok((
+            response,
+            tls,
+            driver,
+            private || opts.tls.policy.restricted(),
+        ));
     }
 }
 pub(super) fn sensitive(s: &str) -> bool {

@@ -23,9 +23,12 @@ target/
 !/measurements/software/
 !/measurements/workspace/
 !/measurements/editing/
+!/measurements/tls/
 !/measurements/access/
 !/measurements/session/
 /measurements/*/*
+!/measurements/tls/*.png
+!/measurements/tls/*.csv
 !/measurements/access/*.png
 !/measurements/access/*.csv
 !/measurements/session/*.png

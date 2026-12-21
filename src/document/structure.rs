@@ -103,6 +103,9 @@ fn named(name: &str, draft: Option<&Draft>) -> Result<String> {
     if let Some(a) = &d.auth {
         item["request"]["auth"] = serde_json::from_str(&a.render(None)?).map_err(err)?
     }
+    if let Some(tls) = &d.tls {
+        item["request"]["packetkite"] = serde_json::json!({"version":1,"tls":tls});
+    }
     if d.bypass || d.redirects {
         item["request"]["protocolProfileBehavior"] =
             serde_json::json!({"disableCookies":d.bypass,"followRedirects":d.redirects});

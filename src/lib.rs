@@ -4,4 +4,5 @@ pub mod access;
 pub mod catalog;
 pub mod document;
 pub mod request;
+pub mod tls;
 pub mod transport;

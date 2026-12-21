@@ -14,9 +14,13 @@ name = "loopback"
 default = ["software"]
 glow = ["dep:eframe"]
 software = ["dep:egui-winit", "dep:winit", "dep:softbuffer", "dep:egui_software_backend", "dep:bytemuck"]
-review = ["dep:png"]
+review = ["dep:png","dep:rcgen"]
 
 [dependencies]
+rcgen = { version = "0.14", optional=true, default-features=false, features=["aws_lc_rs"] }
+x509-parser = { version = "0.18.1", features = ["verify-aws"] }
+pkcs8 = { version = "0.10.2", features = ["encryption", "pem"] }
+zeroize = "1.9"
 base64 = "0.22"
 digest_auth = "0.3"
 cookie_store = { version = "0.22", default-features = false }

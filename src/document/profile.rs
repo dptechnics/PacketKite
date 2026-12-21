@@ -134,6 +134,7 @@ pub struct Variable {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Profile {
+    pub tls: Option<Box<crate::tls::Policy>>,
     pub variables: Vec<Variable>,
     /// Empty address is the collection. Folder addresses use source item ordinals.
     pub scopes: BTreeMap<Vec<usize>, (String, Auth)>,
@@ -162,7 +163,10 @@ impl Profile {
         (&NONE, "Default".into())
     }
     pub(super) fn read(root: &Node, name: &str) -> Self {
-        let mut out = Self::default();
+        let mut out = Self {
+            tls: read_tls(root),
+            ..Default::default()
+        };
         let ext = root.get("packetkite");
         out.incompatible = ext.is_some_and(|e| {
             !e.raw.starts_with('{')
@@ -224,6 +228,10 @@ impl Profile {
             return Ok(());
         }
         let root = Node::parse(source)?;
+        let mut extension = vec![];
+        if self.tls != old.tls {
+            extension.push(("tls", tls_value(self.tls.as_deref())?));
+        }
         if self.variables != old.variables {
             if self.incompatible {
                 return Err("Unsupported variable extension version".into());
@@ -272,20 +280,16 @@ impl Profile {
                 .map(|v| &v.name)
                 .collect();
             if ask != old_ask {
-                let ext = root.get("packetkite").map_or("{}", |n| n.raw);
-                patch(
-                    &root,
-                    "packetkite",
-                    fields(
-                        ext,
-                        vec![
-                            ("version", "1".into()),
-                            ("askOnUse", serde_json::json!(ask).to_string()),
-                        ],
-                    )?,
-                    patches,
-                );
+                extension.push(("askOnUse", serde_json::json!(ask).to_string()));
             }
+        }
+        if !extension.is_empty() {
+            if self.incompatible {
+                return Err("Unsupported collection extension".into());
+            }
+            extension.push(("version", "1".into()));
+            let ext = root.get("packetkite").map_or("{}", |n| n.raw);
+            patch(&root, "packetkite", fields(ext, extension)?, patches);
         }
         for (at, (_, a)) in &self.scopes {
             if old.scopes.get(at).is_some_and(|s| s.1 == *a) {
@@ -310,4 +314,22 @@ fn patch(node: &Node, key: &str, value: String, patches: &mut Vec<(Span, String)
         let pos = node.span.start + 1;
         patches.push((pos..pos, format!("{}:{value},", quote(key))))
     }
+}
+
+pub(super) fn read_tls(node: &Node) -> Option<Box<crate::tls::Policy>> {
+    let ext = node.get("packetkite")?;
+    let raw = ext.get("tls").filter(|n| !n.null())?;
+    let mut tls: crate::tls::Policy =
+        serde_json::from_str(raw.raw).unwrap_or_else(|_| crate::tls::Policy {
+            invalid: true,
+            ..Default::default()
+        });
+    tls.invalid |= ext.get("version").is_none_or(|v| v.raw != "1");
+    Some(Box::new(tls))
+}
+pub(super) fn tls_value(policy: Option<&crate::tls::Policy>) -> Result<String, String> {
+    if policy.is_some_and(|p| p.invalid) {
+        return Err("Unsupported TLS configuration".into());
+    }
+    serde_json::to_string(&policy).map_err(|_| "Cannot encode TLS policy".into())
 }
