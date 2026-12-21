@@ -1,3 +1,5 @@
+[M2b session, editor, startup and memory results](SESSION.md)
+
 [M2a organization, transfer and memory results](EDITING.md)
 
 [M1b Windows workspace measurements and images](WORKSPACE.md)

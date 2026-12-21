@@ -21,6 +21,7 @@ struct Inbox {
 type Bus = Arc<Mutex<Inbox>>;
 struct Session {
     shared: desktop::Shared,
+    restore: Option<std::result::Result<desktop::session::Snapshot, String>>,
     theme: Option<Theme>,
     #[cfg_attr(not(feature = "review"), allow(dead_code))]
     start: std::time::Instant,
@@ -48,6 +49,23 @@ impl Session {
             store.init(ctx, theme);
         }
         let mut inner = desktop::Desktop::new(self.shared.clone());
+        if !cfg!(feature = "review") || std::env::var_os("KITE_PROBE").is_none() {
+            match desktop::session::root() {
+                Ok(path) => inner.session.root = Some(path),
+                Err(e) => {
+                    inner.session.unavailable = true;
+                    inner.message = Some(e)
+                }
+            }
+            if let Some(result) = self.restore.take() {
+                inner.session.main = true;
+                match result {
+                    Ok(snap) => inner.restore(snap),
+                    Err(e) => inner.message = Some(format!("Session unavailable · {e}")),
+                }
+            }
+        }
+        inner.session.timing = std::env::var_os("PACKETKITE_LOG_READY").is_some();
         inner.open(cmd, ctx);
         #[cfg(feature = "review")]
         let inner = desktop::review::Probe::new(inner, self.start, ctx);
@@ -119,7 +137,8 @@ fn run() -> Result<()> {
     } else {
         None
     };
-    let theme = (!cfg!(feature = "review")).then(desktop::appearance::Appearance::preload);
+    let theme = (!cfg!(feature = "review") || std::env::var_os("KITE_PROBE").is_none())
+        .then(desktop::appearance::Appearance::preload);
     #[cfg(feature = "review")]
     let size = desktop::review::size();
     #[cfg(not(feature = "review"))]
@@ -131,7 +150,20 @@ fn run() -> Result<()> {
         .with_icon(desktop::style::icon())
         .with_inner_size(size)
         .with_min_inner_size([820., 520.]);
+    let restore = (matches!(command, Command::Global)
+        && (!cfg!(feature = "review") || std::env::var_os("KITE_PROBE").is_none()))
+    .then(|| desktop::session::root().and_then(|p| desktop::session::read(&p)));
+    let mut viewport = viewport;
+    if let Some(Ok(snap)) = &restore {
+        if let Some([w, h]) = snap.layout.size {
+            viewport = viewport.with_inner_size([w.clamp(820., 4096.), h.clamp(520., 2160.)])
+        }
+        if let Some(pos) = snap.layout.position {
+            viewport = viewport.with_position(pos)
+        }
+    }
     let session = Session {
+        restore,
         shared: Default::default(),
         theme,
         start,

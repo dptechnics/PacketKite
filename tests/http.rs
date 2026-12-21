@@ -100,3 +100,29 @@ fn reject_ambiguous_framing_or_injection() {
         assert!(d.plan().is_err());
     }
 }
+
+#[tokio::test]
+async fn custom_method_preserves_encoded_delimiters_and_encodes_utf8_once() {
+    let (listener, mut d) = server().await;
+    d.method = "PROPFIND".into();
+    d.url = d.url.replace("tag=a&tag=b", "tag=a%26b&tag=Δ&flag&empty=");
+    let worker = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0; 1024];
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(
+            buf[..n].starts_with(b"PROPFIND /devices?tag=a%26b&tag=%CE%94&flag&empty= HTTP/1.1")
+        );
+        socket
+            .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
+            .await
+            .unwrap();
+    });
+    let result = send(d.plan().unwrap()).await.unwrap();
+    worker.await.unwrap();
+    assert_eq!(result.status, 204);
+    d.url = "http://[::1]:8080/:device".into();
+    assert!(d.plan().is_err());
+    d.url = "http://[::1]:8080/123".into();
+    assert!(d.plan().is_ok());
+}

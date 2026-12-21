@@ -1,6 +1,9 @@
 # PacketKite handoff
 
-Follow DESIGN.md §7. M1b approved and merged. Stop after the M2a review checkpoint.
+Follow DESIGN.md §7. M2a approved and fast-forwarded into local master at
+`098c42537c9f1baca39684fcf011e54ae44e24d3`. The master software suite
+passed 48 tests and the locked release built. Stop for M2b review on
+`feature/m2b-session-editor`. See [M2b evidence](measurements/SESSION.md).
 
 [M2a offline review](measurements/M2A_OFFLINE.md) · 20 positive and three
 negative compiled-rule checks passed. Software passed 48 tests and glow 47.
@@ -14,8 +17,8 @@ direct original-schema validation remain open. See also the
 - [x] M1a Software renderer evaluation on the experimental branch
 - [x] M1b Sidebar and windows · approved on master
 - [ ] M2 Everyday HTTP
-  - [x] M2a Organization · Windows implementation for review, official schema validation pending
-  - [ ] M2b Session and layout
+  - [x] M2a Organization · approved on master
+  - [x] M2b Session and layout · Windows review build
   - [ ] M2c Authentication and variables
   - [ ] M2d TLS diagnostics
   - [ ] M2e Bodies and viewers
@@ -23,6 +26,28 @@ direct original-schema validation remain open. See also the
 - [ ] M3 WebSockets
 - [ ] M4 OpenAPI
 - [ ] M5 Distribution and updates
+
+## M2b Windows review · 21 December 2026
+
+- Software remains the default. Locked tests passed 60 software and 59
+  OpenGL cases. Both release builds, formatting and all four Clippy
+  configurations passed offline. The offline checker accepted 26 files
+  and rejected three controls.
+- A counted loopback POST restored the edited draft and previous result
+  with no replay. Fifty saved tabs loaded one document. Fifty previous
+  results triggered one preview read. The 100 MiB loopback download retained
+  a 512 KiB partial preview. Session content is sensitive plaintext.
+- Twenty warm launches reached the empty editor in 41.60 ms median,
+  58.63 ms p95. Mixed-session previous result p95 was 77.04 ms.
+  Private WS was 9.60 MiB empty, 15.34 MiB with one 2 MiB file and
+  29.07 / 34.81 MiB for five empty / shared windows.
+- Settled private WS increased 4.28–4.86 MiB over three sequential
+  100-cycle trials. Tracked objects drained. The final review build released
+  the measured secondary surface in all 100 cycles while private commit
+  rose 4.50 MiB. See [measurements and
+  ownership evidence](measurements/SESSION.md) for attribution limits.
+  Linux, macOS, interactive OpenGL, physical input and DPI review remain open.
+  No M2c work.
 
 ## M2a Windows review · 20 December 2026
 

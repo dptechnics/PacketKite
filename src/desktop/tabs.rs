@@ -85,8 +85,21 @@ impl Desktop {
             if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Shortcut::W)) {
                 close = Some(self.current)
             }
+            if ctx.input_mut(|i| i.consume_key(Modifiers::CTRL, Shortcut::Tab)) {
+                self.current = (self.current + 1) % self.tabs.len();
+                ctx.request_repaint()
+            }
             add = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Shortcut::N));
         }
+        let active = self.tabs[self.current].id;
+        let selection = ui.scope_id().with(("active-tab", self.id));
+        let reveal = ui.data_mut(|data| {
+            let changed = data.get_temp::<u64>(selection) != Some(active);
+            if changed {
+                data.insert_temp(selection, active);
+            }
+            changed
+        });
         Panel::top("tabs")
             .frame(style::frame(c.chrome, 6, 2))
             .exact_size(36.)
@@ -100,7 +113,13 @@ impl Desktop {
                             ui.horizontal_centered(|ui| {
                                 ui.spacing_mut().item_spacing.x = 2.;
                                 for (i, t) in self.tabs.iter().enumerate() {
-                                    let (method, name) = if let Some((p, id)) = &t.key {
+                                    let (method, name): (&str, &str) = if let Some(path) =
+                                        &t.settings
+                                    {
+                                        ("", s.docs.get(path).map_or("Settings", |f| &f.doc.name))
+                                    } else if let Some(l) = &t.pending {
+                                        (&l.method, &l.name)
+                                    } else if let Some((p, id)) = &t.key {
                                         let file = &s.docs[p];
                                         (
                                             &file.edits[id].method,
@@ -125,7 +144,22 @@ impl Desktop {
                                         );
                                     }
                                     let left = r.left_center();
-                                    p.text(
+                                    if t.settings.is_some() {
+                                        let center = left + vec2(14., 0.);
+                                        let stroke = Stroke::new(1.3, c.muted);
+                                        p.circle_stroke(center, 5., stroke);
+                                        p.circle_stroke(center, 1.8, stroke);
+                                        for i in 0..8 {
+                                            let v = Vec2::angled(
+                                                i as f32 * std::f32::consts::FRAC_PI_4,
+                                            );
+                                            p.line_segment(
+                                                [center + v * 5., center + v * 7.],
+                                                stroke,
+                                            );
+                                        }
+                                    }
+                                    p.with_clip_rect(r.with_max_x(r.left() + 45.)).text(
                                         left + vec2(7., 0.),
                                         Align2::LEFT_CENTER,
                                         method,
@@ -136,7 +170,10 @@ impl Desktop {
                                         r.shrink2(vec2(1., 0.)).with_max_x(r.right() - 34.),
                                     )
                                     .text(
-                                        left + vec2(47., 0.),
+                                        left + vec2(
+                                            if t.settings.is_some() { 26. } else { 47. },
+                                            0.,
+                                        ),
                                         Align2::LEFT_CENTER,
                                         name,
                                         FontId::proportional(13.),
@@ -172,7 +209,7 @@ impl Desktop {
                                     } else if response.clicked() {
                                         self.current = i;
                                     }
-                                    if !t.started && selected {
+                                    if reveal && selected {
                                         response.scroll_to_me(None)
                                     }
                                     response.on_hover_text(if t.trail.is_empty() {
@@ -203,12 +240,13 @@ impl Desktop {
     pub(super) fn confirm(&mut self, ctx: &Context, s: &mut Store) {
         if self.quit && self.prompt.is_none() && !s.working() && !self.organize.modal() {
             let dirty = self.tabs.iter().position(|t| {
-                t.modified(s) || t.key.as_ref().is_some_and(|(p, _)| s.docs[p].saving())
+                t.key.is_some()
+                    && (t.modified(s) || t.key.as_ref().is_some_and(|(p, _)| s.docs[p].saving()))
             });
             if let Some(i) = dirty {
                 self.request_close(i, s, ctx)
             } else {
-                self.closing = true;
+                self.save_session(s, ctx);
             }
         }
         let Some(mut prompt) = self.prompt.take() else {
@@ -223,7 +261,10 @@ impl Desktop {
             && !t.modified(s)
             && !(prompt.waiting && file.is_some_and(|f| f.failure.is_some()))
         {
-            self.remove_tab(index, s, ctx);
+            if !self.quit {
+                self.remove_tab(index, s, ctx);
+            }
+            ctx.request_repaint();
             return;
         }
         if prompt.waiting {
@@ -298,7 +339,10 @@ impl Desktop {
             {
                 f.discard(id)
             }
-            self.remove_tab(index, s, ctx);
+            if !self.quit {
+                self.remove_tab(index, s, ctx);
+            }
+            ctx.request_repaint();
             return;
         }
         if save && key.is_none() {

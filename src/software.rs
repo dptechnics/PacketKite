@@ -119,6 +119,13 @@ impl View {
         self.next_frame = Instant::now() + std::time::Duration::from_micros(16_667);
         self.surface.resize(width, height)?;
         let mut buffer = self.surface.buffer_mut()?;
+        #[cfg(feature = "review")]
+        if self.ctx.cumulative_frame_nr() == 0 {
+            crate::desktop::review::FIRST_BUFFER.store(
+                buffer.as_ptr() as usize,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
         let mut input = self.state.take_egui_input(w);
         let info = input.viewports.entry(ViewportId::ROOT).or_default();
         egui_winit::update_viewport_info(info, &self.ctx, w, self.ctx.cumulative_frame_nr() == 0);

@@ -1,4 +1,4 @@
-# PacketKite M0 through M1a third-party notices
+# PacketKite M0 through M2b third-party notices
 
 PacketKite is licensed under [GPL-3.0-only](LICENSE). The following direct
 dependencies retain their upstream licenses. Versions come from [Cargo.lock](Cargo.lock).
@@ -6,6 +6,7 @@ Each link opens the corresponding crate's published source and license informati
 
 | Dependency | Declared license options |
 |---|---|
+| [aws-lc-rs 1.20.0](https://docs.rs/crate/aws-lc-rs/1.20.0/source/) | ISC AND (Apache-2.0 OR ISC) |
 | [bytemuck 1.25.2](https://docs.rs/crate/bytemuck/1.25.2/source/) (software) | Zlib OR Apache-2.0 OR MIT |
 | [egui 0.38.1](https://docs.rs/crate/egui/0.38.1/source/) | MIT OR Apache-2.0 |
 | [egui-winit 0.38.1](https://docs.rs/crate/egui-winit/0.38.1/source/) (software) | MIT OR Apache-2.0 |

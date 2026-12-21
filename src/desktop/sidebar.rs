@@ -7,6 +7,13 @@ use packetkite::document::structure::{Address, Change};
 #[derive(Clone)]
 struct Drag(PathBuf, Address);
 impl Row {
+    pub(super) fn label(&self) -> &str {
+        match &self.kind {
+            Kind::Folder(n) => n,
+            Kind::Request(_) => "",
+        }
+    }
+
     pub(super) fn name<'a>(&'a self, f: &'a Collection) -> &'a str {
         match &self.kind {
             Kind::Folder(n) => n,
@@ -61,6 +68,7 @@ pub(super) fn rows(items: &[Item]) -> Vec<Row> {
 }
 
 enum Action {
+    Settings(PathBuf),
     NewCollection,
     Begin(PathBuf, Address, Option<bool>, String),
     Change(Work),
@@ -98,6 +106,26 @@ impl Desktop {
                 .map_err(|e| e.to_string())?
         }))
     }
+    fn find(&mut self) {
+        self.hidden = false;
+        self.organize.searching = true;
+        self.session.find = true;
+    }
+    pub(super) fn settings(&mut self, path: PathBuf) {
+        self.current = if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|t| t.settings.as_ref() == Some(&path))
+        {
+            i
+        } else {
+            self.tabs.push(Tab {
+                settings: Some(path),
+                ..Tab::temporary()
+            });
+            self.tabs.len() - 1
+        };
+    }
     pub(super) fn toolbar(&mut self, ui: &mut Ui, s: &mut Store) {
         let ctx = ui.ctx().clone();
         let c = colors(ui);
@@ -106,38 +134,118 @@ impl Desktop {
             .exact_size(38.)
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
+                    let free = self.prompt.is_none()
+                        && !self.organize.modal()
+                        && !Popup::is_any_open(&ctx);
+                    if free && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
+                        self.pick(&ctx, false)
+                    }
+                    if free && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::P)) {
+                        self.find()
+                    }
+                    ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    ui.menu_button("File", |ui| {
+                        if ui.button("New request").clicked() {
+                            self.tabs.push(Tab::temporary());
+                            self.current = self.tabs.len() - 1;
+                            ui.close()
+                        }
+                        if ui.button("New collection…").clicked() {
+                            self.chooser(&ctx, None, None);
+                            ui.close()
+                        }
+                        if ui.button("Open collection…").clicked() {
+                            self.pick(&ctx, false);
+                            ui.close()
+                        }
+                        if ui.button("Open directory…").clicked() {
+                            self.pick(&ctx, true);
+                            ui.close()
+                        }
+                        if ui.button("New window").clicked() {
+                            self.launch = Some(Command::New);
+                            ui.close()
+                        }
+                        let tab = &self.tabs[self.current];
+                        if tab.settings.is_none()
+                            && tab.pending.is_none()
+                            && ui.button("Save").clicked()
+                        {
+                            if let Some((p, _)) = &tab.key {
+                                if let Some(f) = s.docs.get_mut(p) {
+                                    f.save(&ctx)
+                                }
+                            } else {
+                                self.first_save(self.current, false, s)
+                            }
+                            ui.close()
+                        }
+                        if ui.button("Close tab").clicked() {
+                            self.request_close(self.current, s, &ctx);
+                            ui.close()
+                        }
+                        if ui.button("Close window").clicked() {
+                            self.quit = true;
+                            ui.close()
+                        }
+                    });
+                    ui.menu_button("Edit", |ui| {
+                        if ui.button("Find request…").clicked() {
+                            self.find();
+                            ui.close()
+                        }
+                        if let Some((path, id)) = &self.tabs[self.current].key
+                            && s.docs[path].changed(*id)
+                            && ui.button("Review unsaved changes…").clicked()
+                        {
+                            self.request_close(self.current, s, &ctx);
+                            ui.close()
+                        }
+                    });
+                    ui.menu_button("View", |ui| {
+                        if ui
+                            .button(if self.hidden {
+                                "Show sidebar"
+                            } else {
+                                "Hide sidebar"
+                            })
+                            .clicked()
+                        {
+                            self.hidden = !self.hidden;
+                            ui.close()
+                        }
+                        ui.selectable_value(&mut self.session.layout.side, false, "Stacked");
+                        ui.selectable_value(&mut self.session.layout.side, true, "Side by side");
+                    });
+                    ui.menu_button("Tools", |ui| {
+                        if ui.button("Check for external file changes").clicked() {
+                            s.rescan();
+                            ctx.request_repaint();
+                            ui.close()
+                        }
+                        if let Some((path, _)) = self.tabs[self.current].key.clone()
+                            && ui.button("Collection settings").clicked()
+                        {
+                            self.settings(path);
+                            ui.close()
+                        }
+                    });
+                    ui.menu_button("Help", |ui| {
+                        if ui.button("About PacketKite").clicked() {
+                            self.about = true;
+                            ui.close()
+                        }
+                    });
+                    ui.separator();
                     if ui
-                        .button(if self.hidden {
+                        .small_button(if self.hidden {
                             "Show sidebar"
                         } else {
                             "Hide sidebar"
                         })
                         .clicked()
                     {
-                        self.hidden = !self.hidden;
-                    }
-                    if ui
-                        .add_enabled(
-                            self.opening.is_none(),
-                            Button::new("Open collection…").frame(false),
-                        )
-                        .clicked()
-                        || (self.prompt.is_none()
-                            && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)))
-                    {
-                        self.pick(&ctx, false)
-                    }
-                    if ui
-                        .add_enabled(
-                            self.opening.is_none(),
-                            Button::new("Open directory…").frame(false),
-                        )
-                        .clicked()
-                    {
-                        self.pick(&ctx, true)
-                    }
-                    if ui.button("New window").clicked() {
-                        self.launch = Some(Command::New);
+                        self.hidden = !self.hidden
                     }
                     if let Some((path, _)) = &self.tabs[self.current].key
                         && let Some(f) = s.docs.get_mut(path)
@@ -152,10 +260,11 @@ impl Desktop {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(Button::new("About").frame(false)).clicked() {
-                            self.about = true
-                        }
+                        ui.add_space(6.);
                         s.appearance.button(ui);
+                        ui.separator();
+                        ui.selectable_value(&mut self.session.layout.side, true, "Side by side");
+                        ui.selectable_value(&mut self.session.layout.side, false, "Stacked");
                     });
                 });
             });
@@ -202,12 +311,13 @@ impl Desktop {
                 Color32::WHITE,
             );
         }
-        Panel::left("tree")
+        let panel = Panel::left("tree")
+            .resizable(true)
             .frame(frame(c.chrome, 8, 6))
-            .default_size(254.)
+            .default_size(self.session.layout.width)
             .size_range(190.0..=(ui.available_width() - 570.).clamp(190., 390.))
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut self.local_active, false, heading("Global"));
                     if ui
                         .small_button("+")
@@ -221,7 +331,7 @@ impl Desktop {
                         .on_hover_text("Find requests")
                         .clicked()
                     {
-                        self.organize.searching = true
+                        self.find()
                     }
                     if let Some(dir) = &self.directory {
                         ui.selectable_value(&mut self.local_active, true, "Local Directory")
@@ -230,7 +340,14 @@ impl Desktop {
                 });
                 if self.organize.searching {
                     ui.horizontal(|ui| {
-                        ui.add(TextEdit::singleline(&mut self.organize.filter).desired_width(140.));
+                        let input = ui.add(
+                            TextEdit::singleline(&mut self.organize.filter)
+                                .desired_width(150.)
+                                .hint_text("Name, method or URL"),
+                        );
+                        if std::mem::take(&mut self.session.find) {
+                            input.request_focus()
+                        }
                         if ui.button("×").clicked() {
                             self.organize.filter.clear();
                             self.organize.searching = false;
@@ -257,6 +374,20 @@ impl Desktop {
                 } else {
                     &s.global
                 };
+                if let Some(link) =
+                    self.search
+                        .show(ui, &self.organize.filter, self.local_active, entries, s)
+                {
+                    self.expanded.insert(link.path.clone());
+                    self.tabs.push(Tab {
+                        trail: link.name.clone(),
+                        pending: Some(link),
+                        ..Tab::temporary()
+                    });
+                    self.current = self.tabs.len() - 1;
+                    self.organize.filter.clear();
+                    ctx.request_repaint();
+                }
                 if entries.is_empty() && self.scan.is_none() {
                     if self.local_active {
                         ui.weak("No recognized API documents.");
@@ -289,7 +420,9 @@ impl Desktop {
                         for entry in entries {
                             let path = &entry.path;
                             ui.push_id(path, |ui| {
-                                let open = self.expanded.contains(path);
+                                let open = self.expanded.contains(path)
+                                    || (!self.organize.filter.is_empty()
+                                        && s.docs.contains_key(path));
                                 let file = s.docs.get(path);
                                 let (r, response) = ui.allocate_exact_size(
                                     vec2(ui.available_width(), 30.),
@@ -397,6 +530,10 @@ impl Desktop {
                                         action = Some(Action::NewCollection)
                                     }
                                     if !entry.openapi && !entry.missing {
+                                        if ui.button("Collection settings").clicked() {
+                                            action = Some(Action::Settings(path.clone()));
+                                            ui.close()
+                                        }
                                         menu_items(ui, &mut action, path, &[], &entry.name, true);
                                     }
                                     if file.is_some() {
@@ -495,7 +632,12 @@ impl Desktop {
                         }
                     });
             });
+        self.session.layout.width = panel.response.rect.width();
         match action {
+            Some(Action::Settings(path)) => {
+                self.settings(path);
+                ctx.request_repaint()
+            }
             Some(Action::Expand(entry)) => {
                 if !self.expanded.remove(&entry.path) {
                     if !entry.openapi {
@@ -588,12 +730,30 @@ fn tree(
     let mut visible = Vec::new();
     if filtered {
         let mut skip = None;
+        let mut matched_folder = None;
+        let collection_match = file.doc.name.to_lowercase().contains(&query);
         for (i, row) in file.rows.iter().enumerate() {
             if skip.is_some_and(|depth| row.depth > depth) {
                 continue;
             }
             skip = None;
-            if query.is_empty() || row.name(file).to_lowercase().contains(&query) {
+            if matched_folder.is_some_and(|depth| row.depth <= depth) {
+                matched_folder = None;
+            }
+            let name_match = !query.is_empty() && row.name(file).to_lowercase().contains(&query);
+            if name_match && matched_folder.is_none() && row.request().is_none() {
+                matched_folder = Some(row.depth);
+            }
+            if query.is_empty()
+                || collection_match
+                || matched_folder.is_some()
+                || name_match
+                || row.request().is_some_and(|id| {
+                    let d = file.edits.get(&id).unwrap_or(&file.doc.entries[id].draft);
+                    d.method.to_lowercase().contains(&query)
+                        || d.url.to_lowercase().contains(&query)
+                })
+            {
                 visible.push(i);
             }
             if query.is_empty()

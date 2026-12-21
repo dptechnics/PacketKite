@@ -37,6 +37,11 @@ pub(super) fn editor(
         .truncate()
         .selected_text(heading(&draft.method).color(c.accent))
         .show_ui(&mut chooser, |ui| {
+            ui.label("Custom method");
+            changed |= ui
+                .add(TextEdit::singleline(&mut draft.method).desired_width(128.))
+                .changed();
+            ui.separator();
             for m in [
                 "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE",
             ] {
@@ -60,7 +65,10 @@ pub(super) fn editor(
             .clip_text(true)
             .hint_text("Enter an HTTP or HTTPS URL"),
     );
-    changed |= response.changed();
+    if response.changed() {
+        draft.parse_url();
+        changed = true;
+    }
     if focus {
         response.request_focus();
     }
@@ -146,29 +154,75 @@ pub(super) fn editor(
         save.clicked()
     };
     ui.add_space(8.);
-    let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
-    ui.place(
-        title.with_max_x(title.left() + 110.),
-        Label::new(heading("Request headers")),
+    let section = ui.scope_id().with("parameters");
+    #[cfg(feature = "review")]
+    let initial = matches!(
+        std::env::var("KITE_SCENE").as_deref(),
+        Ok("query" | "structured")
     );
-    let add = entry.is_none()
-        && ui
-            .place(
-                title.with_min_x(title.right() - 112.),
-                Button::new(RichText::new("+  Add header").color(c.accent)).frame(false),
+    #[cfg(not(feature = "review"))]
+    let initial = false;
+    let mut params = ui.data(|d| d.get_temp::<bool>(section).unwrap_or(initial));
+    let mut add = false;
+    let (title, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::hover());
+    let mut bar = ui.new_child(
+        UiBuilder::new()
+            .max_rect(title)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    bar.selectable_value(
+        &mut params,
+        true,
+        format!("Parameters  {}", draft.params.len()),
+    );
+    bar.selectable_value(
+        &mut params,
+        false,
+        format!("Headers  {}", draft.headers.len()),
+    );
+    ui.data_mut(|d| d.insert_temp(section, params));
+    let fixed = if params {
+        readonly
+    } else {
+        entry.is_some_and(|e| !e.header_editable)
+    };
+    bar.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        add = ui
+            .add_enabled(
+                !fixed,
+                Button::new(
+                    RichText::new(if params { "+  Parameter" } else { "+  Header" })
+                        .color(c.accent),
+                )
+                .frame(false),
             )
             .clicked();
-    if add {
-        draft.headers.push(Header::default());
-    }
+    });
     rule(ui, title);
     ui.add_space(4.);
-    ScrollArea::vertical()
-        .id_salt("headers")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            changed |= grid(ui, &mut draft.headers, entry.is_some(), add);
+    if params {
+        ui.add_enabled_ui(!fixed, |ui| {
+            if parameters(ui, draft, add) {
+                draft.rebuild_url();
+                changed = true
+            }
         });
+    } else {
+        draft.header_meta.resize(draft.headers.len(), None);
+        if add {
+            draft.headers.push(Header::default());
+            draft.header_meta.push(None);
+            changed = true;
+        }
+        ScrollArea::vertical()
+            .id_salt("headers")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!fixed, |ui| {
+                    changed |= grid(ui, &mut draft.headers, &mut draft.header_meta, fixed, add)
+                });
+            });
+    }
     (
         send.on_hover_text(if busy { "Esc" } else { SEND_KEY })
             .clicked(),
@@ -177,7 +231,13 @@ pub(super) fn editor(
     )
 }
 
-fn grid(ui: &mut Ui, headers: &mut Vec<Header>, file: bool, add: bool) -> bool {
+fn grid(
+    ui: &mut Ui,
+    headers: &mut Vec<Header>,
+    meta: &mut Vec<Option<String>>,
+    file: bool,
+    add: bool,
+) -> bool {
     let mut changed = false;
     let c = colors(ui);
     let mut remove = None;
@@ -250,6 +310,7 @@ fn grid(ui: &mut Ui, headers: &mut Vec<Header>, file: bool, add: bool) -> bool {
             } else {
                 let mut on = enabled;
                 ui.place(check, Checkbox::without_text(&mut on));
+                changed |= on != enabled;
                 h.disabled = !on;
             }
             let key = row.with_min_x(flag).with_max_x(split);
@@ -303,8 +364,120 @@ fn grid(ui: &mut Ui, headers: &mut Vec<Header>, file: bool, add: bool) -> bool {
     }
     if let Some(i) = remove {
         headers.remove(i);
+        meta.remove(i);
+        changed = true;
     }
     ui.painter()
         .rect_stroke(table, 5., stroke, StrokeKind::Inside);
+    changed
+}
+
+fn parameters(ui: &mut Ui, d: &mut Draft, add: bool) -> bool {
+    let mut changed = add;
+    let mut action = None;
+    if add {
+        d.params.push(Default::default())
+    }
+    if d.params.is_empty() {
+        ui.weak("No query parameters. Edit the URL or add a parameter.");
+        return false;
+    }
+    let count = d.params.len();
+    let width = ((ui.available_width() - 220.) / 3.).max(92.);
+    ScrollArea::both()
+        .id_salt("query")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Grid::new("query rows")
+                .striped(true)
+                .spacing(vec2(5., 5.))
+                .show(ui, |ui| {
+                    for title in ["On", "Key", "=", "Value", "Description", "Order"] {
+                        if matches!(title, "Key" | "Value" | "Description") {
+                            ui.add_sized(
+                                vec2(width, 24.),
+                                Label::new(RichText::new(title).color(colors(ui).muted))
+                                    .halign(Align::Min),
+                            );
+                        } else {
+                            ui.weak(title);
+                        }
+                    }
+                    ui.end_row();
+                    for (i, p) in d.params.iter_mut().enumerate() {
+                        let mut enabled = !p.disabled;
+                        changed |= ui.add(Checkbox::without_text(&mut enabled)).changed();
+                        p.disabled = !enabled;
+                        let key = ui.add(
+                            TextEdit::singleline(&mut p.key)
+                                .desired_width(width)
+                                .hint_text("Name"),
+                        );
+                        changed |= key.changed();
+                        if add && i + 1 == count {
+                            key.request_focus();
+                            key.scroll_to_me(None)
+                        }
+                        let mut equal = p.value.is_some();
+                        if ui
+                            .add(Checkbox::without_text(&mut equal))
+                            .on_hover_text("Include equals sign")
+                            .changed()
+                        {
+                            p.value = equal.then(String::new);
+                            changed = true;
+                        }
+                        let mut value = String::new();
+                        if ui
+                            .add(
+                                TextEdit::singleline(p.value.as_mut().unwrap_or(&mut value))
+                                    .desired_width(width)
+                                    .hint_text("Value"),
+                            )
+                            .changed()
+                        {
+                            if p.value.is_none() {
+                                p.value = Some(value)
+                            }
+                            changed = true
+                        }
+                        changed |= ui
+                            .add(
+                                TextEdit::singleline(&mut p.description)
+                                    .desired_width(width)
+                                    .hint_text("Description"),
+                            )
+                            .changed();
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(i > 0, Button::new("↑"))
+                                .on_hover_text("Move up")
+                                .clicked()
+                            {
+                                action = Some((i, Some(i.saturating_sub(1))))
+                            }
+                            if ui
+                                .add_enabled(i + 1 < count, Button::new("↓"))
+                                .on_hover_text("Move down")
+                                .clicked()
+                            {
+                                action = Some((i, Some(i + 1)))
+                            }
+                            if ui.button("×").on_hover_text("Remove parameter").clicked() {
+                                action = Some((i, None))
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+    if let Some((i, to)) = action {
+        if let Some(j) = to {
+            d.params.swap(i, j)
+        } else {
+            d.params.remove(i);
+        }
+        changed = true
+    }
     changed
 }

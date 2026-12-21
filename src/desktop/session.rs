@@ -1,0 +1,826 @@
+//! Normal shutdown only. Workers stage immutable previews before publishing the manifest.
+use super::*;
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{Read, Write},
+    sync::{Arc, Mutex},
+};
+use transport::Previous;
+
+pub(super) static READS: AtomicU64 = AtomicU64::new(0);
+const MAX_MANIFEST: usize = 16 << 20;
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Layout {
+    pub width: f32,
+    pub side: bool,
+    pub ratios: [f32; 2],
+    pub hidden: bool,
+    pub size: Option<[f32; 2]>,
+    pub position: Option<[f32; 2]>,
+}
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            width: 254.,
+            side: false,
+            ratios: [0.40, 0.51],
+            hidden: false,
+            size: None,
+            position: None,
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Link {
+    pub path: PathBuf,
+    #[serde(default)]
+    pub ambiguous: bool,
+    pub fingerprint: [u8; 32],
+    pub name: String,
+    pub method: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Body {
+    pub file: String,
+    pub meta: Previous,
+}
+#[derive(Clone, Serialize, Deserialize)]
+enum Kind {
+    Temporary(Draft),
+    Saved(Link),
+    Settings(PathBuf),
+}
+#[derive(Clone, Serialize)]
+struct Page {
+    kind: Kind,
+    body: Option<Body>,
+    #[serde(skip)]
+    live: Option<Arc<Reply>>,
+}
+#[derive(Default, Clone, Serialize)]
+pub(crate) struct Snapshot {
+    version: u8,
+    pub layout: Layout,
+    current: usize,
+    expanded: HashSet<PathBuf>,
+    collapsed: HashSet<(PathBuf, usize)>,
+    tabs: Vec<Page>,
+    #[serde(skip)]
+    warning: bool,
+}
+#[derive(Deserialize)]
+struct Wire {
+    version: u8,
+    #[serde(default)]
+    layout: Layout,
+    #[serde(default)]
+    current: usize,
+    #[serde(default)]
+    expanded: HashSet<PathBuf>,
+    #[serde(default)]
+    collapsed: HashSet<(PathBuf, usize)>,
+    tabs: Vec<serde_json::Value>,
+}
+pub(crate) fn root() -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or("Missing local profile")?
+        .join("PacketKite");
+    #[cfg(not(windows))]
+    let dir = appearance::config_path()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .ok_or("Missing profile")?
+        .to_owned();
+    Ok(dir.join("session"))
+}
+fn regular(path: &Path) -> Result<fs::File, String> {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return Err("Missing or unsupported session file".into());
+    }
+    fs::File::open(path).map_err(|e| e.to_string())
+}
+pub(crate) fn read(dir: &Path) -> Result<Snapshot, String> {
+    let path = dir.join("session.json");
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(Snapshot::default());
+    }
+    let mut bytes = Vec::new();
+    regular(&path)?
+        .take(MAX_MANIFEST as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_MANIFEST {
+        return Err("Session exceeds metadata limit".into());
+    }
+    let wire: Wire = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if wire.version != 1 {
+        return Err("Incompatible session version".into());
+    }
+    let mut snap = Snapshot {
+        version: 1,
+        layout: wire.layout,
+        expanded: wire.expanded,
+        collapsed: wire.collapsed,
+        ..Default::default()
+    };
+    for (i, mut tab) in wire.tabs.into_iter().enumerate() {
+        if !tab.is_object() {
+            snap.warning = true;
+            continue;
+        }
+        let Ok(kind) = serde_json::from_value::<Kind>(tab["kind"].take()) else {
+            snap.warning = true;
+            continue;
+        };
+        if matches!(&kind,Kind::Saved(link) if !link.path.is_absolute())
+            || matches!(&kind,Kind::Settings(path) if !path.is_absolute())
+        {
+            snap.warning = true;
+            continue;
+        }
+        let body = serde_json::from_value(tab["body"].take()).unwrap_or_else(|_| {
+            snap.warning = true;
+            None
+        });
+        if i == wire.current {
+            snap.current = snap.tabs.len()
+        }
+        snap.tabs.push(Page {
+            kind,
+            body,
+            live: None,
+        })
+    }
+    Ok(snap)
+}
+fn valid(name: &str) -> bool {
+    name.strip_prefix("preview-")
+        .is_some_and(|s| s.len() == 20 && s.bytes().all(|c| c.is_ascii_alphanumeric()))
+}
+impl Body {
+    fn load(&self, dir: &Path) -> Result<Arc<Reply>, String> {
+        if !valid(&self.file) {
+            return Err("Invalid preview reference".into());
+        }
+        let file = regular(&dir.join(&self.file))?;
+        if file.metadata().map_err(|e| e.to_string())?.len() != self.meta.stored as u64 {
+            return Err("Incomplete preview".into());
+        }
+        READS.fetch_add(1, Ordering::Relaxed);
+        self.meta.restore(file).map(Arc::new)
+    }
+}
+/// Serializes normal window closes. A later main close retains earlier auxiliary drafts.
+pub(super) type Writer = Arc<Mutex<Vec<Snapshot>>>;
+fn publish(dir: &Path, snap: Snapshot, main: bool, writer: Writer) -> Result<(), String> {
+    publish_with(dir, snap, main, writer, catalog::write_settings)
+}
+fn publish_with(
+    dir: &Path,
+    mut snap: Snapshot,
+    main: bool,
+    writer: Writer,
+    commit: impl FnOnce(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let mut extras = writer.lock().map_err(|_| "Session writer interrupted")?;
+    if !main && snap.tabs.is_empty() {
+        return Ok(());
+    }
+    let added = snap.tabs.len();
+    let mut full = if main { snap.clone() } else { read(dir)? };
+    if main {
+        for other in extras.iter() {
+            full.tabs.extend(other.tabs.iter().cloned())
+        }
+    } else {
+        full.tabs.append(&mut snap.tabs)
+    }
+    full.version = 1;
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(dir).map_err(|e| e.to_string())?;
+    if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return Err("Invalid session directory".into());
+    }
+    let mut staged = vec![];
+    let mut used = HashSet::new();
+    let mut total = 0usize;
+    for page in &mut full.tabs {
+        if let Some(reply) = page.live.take() {
+            let mut file = tempfile::Builder::new()
+                .prefix("preview-")
+                .rand_bytes(20)
+                .tempfile_in(dir)
+                .map_err(|e| e.to_string())?;
+            file.write_all(&reply.preview)
+                .and_then(|_| file.as_file().sync_all())
+                .map_err(|e| e.to_string())?;
+            let name = file
+                .path()
+                .file_name()
+                .and_then(|s| s.to_str())
+                .ok_or("Invalid preview filename")?
+                .to_owned();
+            if !valid(&name) {
+                return Err("Unexpected preview filename".into());
+            }
+            page.body = Some(Body {
+                file: name,
+                meta: reply.previous(),
+            });
+            staged.push(file);
+        }
+        if let Some(b) = &page.body {
+            if b.meta.stored > transport::PREVIEW || !valid(&b.file) {
+                page.body = None;
+                continue;
+            }
+            total += b.meta.stored;
+            used.insert(b.file.clone());
+        }
+    }
+    if total > 512 << 20 {
+        return Err("Session exceeds 512 MiB".into());
+    }
+    let bytes = serde_json::to_vec(&full).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_MANIFEST {
+        return Err("Session exceeds 16 MiB metadata limit".into());
+    }
+    // Clear temporary-file semantics on Windows before making names reachable.
+    let mut kept = Vec::new();
+    let result = (|| {
+        for f in staged {
+            let (_, path) = f.keep().map_err(|e| e.to_string())?;
+            kept.push(path)
+        }
+        commit(&dir.join("session.json"), &bytes).map_err(|e| e.to_string())
+    })();
+    if let Err(e) = result {
+        for p in kept {
+            let _ = fs::remove_file(p);
+        }
+        return Err(e);
+    }
+    if !main {
+        let start = full.tabs.len() - added;
+        extras.push(Snapshot {
+            tabs: full.tabs[start..].to_vec(),
+            ..Default::default()
+        });
+    }
+    if let Ok(files) = fs::read_dir(dir) {
+        for entry in files.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && valid(name)
+                && !used.contains(name)
+                && entry.file_type().is_ok_and(|t| t.is_file())
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub root: Option<PathBuf>,
+    pub main: bool,
+    pub layout: Layout,
+    pub(super) saving: Option<Job<Result<(), String>>>,
+    pub failure: Option<String>,
+    pub find: bool,
+    pub timing: bool,
+    pub ready: Option<u128>,
+    pub unavailable: bool,
+    pub restoring: bool,
+}
+impl Desktop {
+    pub(crate) fn restore(&mut self, snap: Snapshot) {
+        self.hidden = snap.layout.hidden;
+        self.session.layout = snap.layout;
+        self.session.restoring = true;
+        self.expanded = snap.expanded;
+        self.collapsed = snap.collapsed;
+        if snap.warning {
+            self.message = Some("Some session entries were unreadable".into())
+        }
+        if snap.tabs.is_empty() {
+            return;
+        }
+        self.tabs = snap
+            .tabs
+            .into_iter()
+            .map(|p| {
+                let mut t = Tab {
+                    previous: p.body,
+                    ..Tab::temporary()
+                };
+                match p.kind {
+                    Kind::Temporary(d) => t.draft = d,
+                    Kind::Saved(l) => {
+                        t.trail = l.name.clone();
+                        t.pending = Some(l)
+                    }
+                    Kind::Settings(path) => t.settings = Some(path),
+                }
+                t
+            })
+            .collect();
+        self.current = snap.current.min(self.tabs.len() - 1);
+    }
+    fn snapshot(&self, s: &Store, ctx: &Context) -> Snapshot {
+        let mut layout = self.session.layout.clone();
+        layout.hidden = self.hidden;
+        ctx.input(|i| {
+            layout.size = i.viewport().inner_rect.map(|r| r.size().into());
+            layout.position = i.viewport().outer_rect.map(|r| [r.left(), r.top()]);
+        });
+        let mut snap = Snapshot {
+            version: 1,
+            layout,
+            expanded: self.expanded.clone(),
+            collapsed: self.collapsed.clone(),
+            ..Default::default()
+        };
+        for (i, t) in self.tabs.iter().enumerate() {
+            let kind = if let Some(path) = &t.settings {
+                Kind::Settings(path.clone())
+            } else if let Some(link) = &t.pending {
+                Kind::Saved(link.clone())
+            } else if let Some((path, index)) = &t.key {
+                let Some(e) = s.docs.get(path).and_then(|d| d.doc.entries.get(*index)) else {
+                    continue;
+                };
+                Kind::Saved(Link {
+                    path: path.clone(),
+                    ambiguous: s.docs[path]
+                        .doc
+                        .entries
+                        .iter()
+                        .filter(|v| v.fingerprint == e.fingerprint)
+                        .take(2)
+                        .count()
+                        != 1,
+                    fingerprint: e.fingerprint,
+                    name: e.name.clone(),
+                    method: e.draft.method.clone(),
+                })
+            } else {
+                Kind::Temporary(t.draft.clone())
+            };
+            if !self.session.main
+                && (self.directory.is_some() && !matches!(kind, Kind::Temporary(_))
+                    || matches!(&kind,Kind::Temporary(d) if *d==Draft::default() && t.previous.is_none() && t.reply.is_none()))
+            {
+                continue;
+            }
+            if self.current == i {
+                snap.current = snap.tabs.len()
+            }
+            snap.tabs.push(Page {
+                kind,
+                body: t.previous.clone(),
+                live: if t.previous.is_none() {
+                    t.reply.as_ref().and_then(|v| v.as_ref().ok()).cloned()
+                } else {
+                    None
+                },
+            });
+        }
+        snap
+    }
+    pub(super) fn save_session(&mut self, s: &Store, ctx: &Context) {
+        let Some(dir) = self.session.root.clone() else {
+            if self.session.unavailable {
+                self.session.failure = Some("Local session storage is unavailable".into());
+                self.quit = false;
+                return;
+            }
+            self.closing = true;
+            return;
+        };
+        if self.session.saving.is_some() || self.session.failure.is_some() {
+            return;
+        }
+        let snap = self.snapshot(s, ctx);
+        let writer = s.writer_session.clone();
+        let main = self.session.main;
+        self.session.saving = Some(Job::blocking(ctx, move || {
+            publish(&dir, snap, main, writer)
+        }));
+    }
+    pub(super) fn session_poll(&mut self, ctx: &Context, s: &mut Store) {
+        if let Some(result) = done(&mut self.session.saving) {
+            self.quit = false;
+            match result {
+                Ok(()) => self.closing = true,
+                Err(e) => self.session.failure = Some(e),
+            }
+        }
+        if let Some(error) = self.session.failure.clone() {
+            Modal::new(Id::unique("session failure")).show(ctx, |ui| {
+                ui.set_width(440.);
+                ui.heading("Unable to save session");
+                ui.label(error);
+                ui.label(
+                    "Quitting without saving can lose temporary requests and restore older tabs.",
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.session.failure = None
+                    }
+                    if ui.button("Retry").clicked() {
+                        self.session.failure = None;
+                        self.quit = true
+                    }
+                    if ui.button("Quit without saving").clicked() {
+                        self.closing = true
+                    }
+                });
+            });
+        }
+        if self.session.restoring && s.index_ready() {
+            self.session.restoring = false;
+            self.expanded
+                .retain(|p| s.global.iter().any(|e| e.path == *p));
+            for p in &self.expanded {
+                s.load(p, ctx)
+            }
+            self.bind(ctx, s);
+        }
+        for (i, t) in self.tabs.iter_mut().enumerate() {
+            if i != self.current && t.previous.is_some() {
+                t.reply = None;
+                t.reading = None
+            }
+            if let Some(link) = &t.pending
+                && let Some(file) = s.docs.get_mut(&link.path)
+            {
+                let mut ids = file
+                    .doc
+                    .entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| e.fingerprint == link.fingerprint);
+                if let Some((index, _)) = ids.next()
+                    && !link.ambiguous
+                    && ids.next().is_none()
+                {
+                    file.select(index);
+                    t.key = Some((link.path.clone(), index));
+                    t.trail = file.trail(index);
+                    t.pending = None;
+                    t.unavailable = false;
+                } else {
+                    t.unavailable = true;
+                }
+            }
+        }
+        let t = &mut self.tabs[self.current];
+        if let Some(path) = t.pending.as_ref().map(|l| &l.path).or(t.settings.as_ref()) {
+            if !s.docs.contains_key(path) && !t.unavailable {
+                s.load(path, ctx);
+                t.unavailable = true;
+            }
+        } else if t.reply.is_none()
+            && let Some(body) = t.previous.as_ref()
+            && let Some(root) = self.session.root.clone()
+        {
+            if let Some(result) = done(&mut t.reading) {
+                t.reply = Some(result.map_err(|e| format!("Previous response unavailable · {e}")))
+            } else if t.reading.is_none() {
+                let body = body.clone();
+                t.reading = Some(Job::blocking(ctx, move || body.load(&root)))
+            }
+        }
+        if self
+            .tabs
+            .iter()
+            .any(|t| t.pending.is_some() || t.settings.is_some())
+            || s.views.get(&self.id).is_some_and(|v| {
+                v.keys.len() != self.tabs.iter().filter(|t| t.key.is_some()).count()
+            })
+        {
+            self.bind(ctx, s)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn frame(app: &mut Desktop, ctx: &Context) {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
+                ..Default::default()
+            },
+            |ui| app.draw(ui),
+        );
+        output.textures_delta.clear();
+    }
+    fn launch(root: &Path) -> (Desktop, Context) {
+        let mut app = Desktop::default();
+        app.session.main = true;
+        app.session.root = Some(root.into());
+        app.restore(read(root).unwrap());
+        let ctx = Context::default();
+        style::setup(&ctx);
+        (app, ctx)
+    }
+    async fn wait(app: &mut Desktop, ctx: &Context, ready: impl Fn(&Desktop) -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                frame(app, ctx);
+                if ready(app) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await
+            }
+        })
+        .await
+        .unwrap()
+    }
+    async fn quit(app: &mut Desktop, ctx: &Context) {
+        app.quit = true;
+        wait(app, ctx, |a| a.closed).await;
+    }
+
+    #[tokio::test]
+    async fn post_once_restore_without_network_and_missing_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut a, c) = launch(dir.path());
+        frame(&mut a, &c);
+        assert!(c.memory(|m| m.focused()).is_some());
+        assert_eq!(a.tabs[0].draft, Draft::default());
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        a.tabs[0].draft.method = "POST".into();
+        a.tabs[0].draft.url = format!("http://{}/submit", server.local_addr().unwrap());
+        a.tabs[0].dispatch(&c, None);
+        let (mut socket, _) = server.accept().await.unwrap();
+        let mut buf = [0; 512];
+        let n = socket.read(&mut buf).await.unwrap();
+        assert!(buf[..n].starts_with(b"POST /submit "));
+        socket.write_all(b"HTTP/1.1 201 Created\r\nSet-Cookie: synthetic=discard\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\ndone").await.unwrap();
+        wait(&mut a, &c, |a| a.tabs[0].reply.is_some()).await;
+        a.tabs[0].draft.url.push_str("?draft={{name}}");
+        a.tabs[0].draft.parse_url();
+        a.tabs.push(Tab::temporary());
+        a.tabs[1].draft.url = "http://127.0.0.1/next".into();
+        a.current = 1;
+        a.session.layout.side = true;
+        a.session.layout.width = 318.;
+        a.session.layout.ratios = [0.35, 0.55];
+        a.hidden = true;
+        quit(&mut a, &c).await;
+        assert!(
+            !fs::read_to_string(dir.path().join("session.json"))
+                .unwrap()
+                .contains("synthetic=discard")
+        );
+        let (mut b, ctx) = launch(dir.path());
+        frame(&mut b, &ctx);
+        assert_eq!(b.tabs.len(), 2);
+        assert_eq!(b.current, 1);
+        assert!(b.hidden && b.session.layout.side);
+        assert_eq!(b.session.layout.width, 318.);
+        assert_eq!(b.session.layout.ratios[0], 0.35);
+        assert!((b.session.layout.ratios[1] - a.session.layout.ratios[1]).abs() < 0.01);
+        assert!(b.tabs[0].reading.is_none() && b.tabs[0].reply.is_none());
+        assert_eq!(b.tabs[0].draft, a.tabs[0].draft);
+        b.current = 0;
+        wait(&mut b, &ctx, |a| a.tabs[0].reply.is_some()).await;
+        let result = b.tabs[0].reply.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(result.status, 201);
+        assert_eq!(result.preview, b"done");
+        assert!(result.headers.contains("text/plain"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), server.accept())
+                .await
+                .is_err()
+        );
+        let file = dir.path().join(&b.tabs[0].previous.as_ref().unwrap().file);
+        fs::remove_file(file).unwrap();
+        let (mut missing, context) = launch(dir.path());
+        missing.current = 0;
+        wait(&mut missing, &context, |a| a.tabs[0].reply.is_some()).await;
+        assert!(matches!(&missing.tabs[0].reply,Some(Err(e)) if e.contains("unavailable")));
+        assert_eq!(missing.tabs[0].draft, a.tabs[0].draft);
+    }
+    #[tokio::test]
+    async fn directory_window_contributes_only_unassigned_drafts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut a, ctx) = launch(dir.path());
+        let mut b = Desktop::new(a.shared.clone());
+        b.session.root = a.session.root.clone();
+        b.directory = Some(dir.path().to_owned());
+        b.tabs[0].draft.url = "http://127.0.0.1/local".into();
+        b.settings(dir.path().join("project.json"));
+        let second = Context::default();
+        style::setup(&second);
+        quit(&mut b, &second).await;
+        quit(&mut a, &ctx).await;
+        let (restart, _) = launch(dir.path());
+        assert!(restart.directory.is_none());
+        assert_eq!(restart.tabs.len(), 2);
+        assert_eq!(restart.tabs[1].draft, b.tabs[0].draft);
+    }
+    #[tokio::test]
+    async fn lazy_saved_tabs_follow_unique_items_and_reject_ambiguity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("collection.json");
+        let text = include_str!("../../fixtures/postman/roundtrip.json")
+            .replace("Script preservation only", "List devices");
+        fs::write(&path, &text).unwrap();
+        let (mut a, ctx) = launch(dir.path());
+        {
+            let shared = a.shared.clone();
+            let mut store = shared.lock().unwrap();
+            store.docs.insert(
+                path.clone(),
+                Collection::new(Document::open(&path).unwrap()),
+            );
+            a.select(&path, 0, &mut store, &ctx);
+            a.select(&path, 1, &mut store, &ctx);
+            a.settings(path.clone());
+            a.settings(path.clone());
+        }
+        a.current = 0;
+        quit(&mut a, &ctx).await;
+        let (mut b, c) = launch(dir.path());
+        frame(&mut b, &c);
+        assert_eq!(b.tabs.len(), 4);
+        assert!(b.shared.lock().unwrap().docs.is_empty());
+        use packetkite::document::structure::{Change, Snapshot as Source, commit};
+        let edit = |copy| {
+            commit(
+                &Source(Arc::new(Document::open(&path).unwrap()), Default::default()),
+                None,
+                &Change::Transfer {
+                    from: vec![0, 0, 1],
+                    parent: vec![0, 0],
+                    at: 0,
+                    copy,
+                },
+            )
+            .unwrap();
+        };
+        edit(false);
+        let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+        let bytes = fs::read(&path).unwrap();
+        b.current = 1;
+        wait(&mut b, &c, |b| b.tabs[1].key.is_some()).await;
+        assert_eq!(b.tabs[1].key, Some((path.clone(), 1)));
+        assert_eq!(b.tabs[2].key, Some((path.clone(), 0)));
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        drop(b);
+        edit(true);
+        let (mut b, c) = launch(dir.path());
+        b.current = 1;
+        wait(&mut b, &c, |b| b.tabs[2].key.is_some()).await;
+        assert!(b.tabs[1].key.is_none() && b.tabs[1].unavailable);
+        drop(b);
+        fs::remove_file(&path).unwrap();
+        let (mut b, c) = launch(dir.path());
+        b.current = 1;
+        wait(&mut b, &c, |b| {
+            b.tabs[1].unavailable && !b.shared.lock().unwrap().loading(&path)
+        })
+        .await;
+        assert!(b.tabs[1].key.is_none() && !path.exists());
+    }
+    #[tokio::test]
+    async fn large_response_restores_one_preview_and_shared_files_survive_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (mut app, ctx) = launch(root);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        app.tabs[0].draft.url = format!("http://{}/large", listener.local_addr().unwrap());
+        let worker = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            assert!(socket.read(&mut buf).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 104857600\r\n\r\n")
+                .await
+                .unwrap();
+            let block = vec![b'x'; 65536];
+            for _ in 0..1600 {
+                socket.write_all(&block).await.unwrap();
+            }
+        });
+        app.tabs[0].dispatch(&ctx, None);
+        worker.await.unwrap();
+        wait(&mut app, &ctx, |a| a.tabs[0].reply.is_some()).await;
+        quit(&mut app, &ctx).await;
+        let manifest = root.join("session.json");
+        let before = fs::read(&manifest).unwrap();
+        let mut snap = read(root).unwrap();
+        let body = snap.tabs[0].body.as_ref().unwrap();
+        assert_eq!(body.meta.bytes, 100 << 20);
+        assert_eq!(body.meta.stored, transport::PREVIEW);
+        let preview = root.join(&body.file);
+        // Optional disposable input for the native production startup measurement.
+        if let Some(target) = std::env::var_os("KITE_EXPORT_LARGE") {
+            let target = PathBuf::from(target);
+            fs::create_dir(&target).unwrap();
+            fs::copy(&manifest, target.join("session.json")).unwrap();
+            fs::copy(&preview, target.join(&body.file)).unwrap();
+        }
+        let staged = app.snapshot(&app.shared.lock().unwrap(), &ctx);
+        assert!(
+            publish_with(root, staged, true, Default::default(), |_, _| {
+                Err(std::io::ErrorKind::StorageFull.into())
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&manifest).unwrap(), before);
+        assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+        drop(app);
+        snap.tabs.resize(50, snap.tabs[0].clone());
+        snap.current = 37;
+        publish(root, snap, true, Default::default()).unwrap();
+        let (mut restored, ctx) = launch(root);
+        wait(&mut restored, &ctx, |a| a.tabs[37].reply.is_some()).await;
+        assert_eq!(
+            restored
+                .tabs
+                .iter()
+                .filter(|t| t.reply.is_some() || t.reading.is_some())
+                .count(),
+            1
+        );
+        let r = restored.tabs[37].reply.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(r.bytes, 100 << 20);
+        assert_eq!(r.preview, vec![b'x'; transport::PREVIEW]);
+        restored.tabs.remove(37);
+        quit(&mut restored, &ctx).await;
+        assert!(preview.is_file());
+        assert_eq!(read(root).unwrap().tabs.len(), 49);
+        publish(root, Snapshot::default(), true, Default::default()).unwrap();
+        assert!(!preview.exists());
+    }
+
+    #[tokio::test]
+    async fn failed_quit_keeps_the_window_and_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = launch(dir.path());
+        let path = dir.path().join("not-a-directory");
+        fs::write(&path, "unchanged").unwrap();
+        app.session.root = Some(path.clone());
+        app.tabs[0].draft.url = "http://127.0.0.1/keep".into();
+        app.quit = true;
+        wait(&mut app, &ctx, |a| a.session.failure.is_some()).await;
+        assert!(!app.closed && !app.quit);
+        assert_eq!(app.tabs[0].draft.url, "http://127.0.0.1/keep");
+        assert_eq!(fs::read(path).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn invalid_entries_and_failed_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let manifest = root.join("session.json");
+        for bad in ["{", r#"{"version":2,"tabs":[]}"#] {
+            fs::write(&manifest, bad).unwrap();
+            assert!(read(root).is_err());
+        }
+        let good=br#"{"version":1,"tabs":[42,null,{"kind":{"Temporary":{"method":"POST","url":"literal","headers":[]}}}]}"#;
+        fs::write(&manifest, good).unwrap();
+        let s = read(root).unwrap();
+        assert_eq!(s.tabs.len(), 1);
+        assert!(s.warning);
+        for kind in [
+            std::io::ErrorKind::StorageFull,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Interrupted,
+        ] {
+            assert!(
+                publish_with(
+                    root,
+                    Snapshot::default(),
+                    true,
+                    Default::default(),
+                    |_, _| Err(kind.into())
+                )
+                .is_err()
+            );
+            assert_eq!(fs::read(&manifest).unwrap(), good);
+        }
+    }
+}

@@ -111,6 +111,12 @@ async fn shortcut_sends_and_escape_cancels_delayed_exchange() {
         .await
         .unwrap()
         .unwrap();
+    app.hidden = true;
+    app.session.layout.side = true;
+    draw(&ctx, &mut app, vec![key(Key::P, Modifiers::COMMAND)]);
+    assert!(!app.hidden && app.organize.searching);
+    draw(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
+    assert!(!app.organize.searching && app.tabs[0].active.is_some());
     draw(&ctx, &mut app, vec![key(Key::Escape, Modifiers::NONE)]);
     assert!(app.tabs[0].active.is_none());
     assert!(matches!(app.tabs[0].reply,Some(Err(ref msg)) if msg=="Cancelled"));
@@ -143,7 +149,26 @@ async fn tree_selection_structured_url_and_keyboard_save() {
     assert_eq!(app.tabs[app.current].key, Some((path.clone(), 0)));
     let original = app.shared.lock().unwrap().docs[&path].edits[&0].url.clone();
     click(&ctx, &mut app, pos2(468., 135.));
-    draw(&ctx, &mut app, vec![Event::Paste("must not change".into())]);
+    draw(
+        &ctx,
+        &mut app,
+        vec![
+            key(Key::A, Modifiers::COMMAND),
+            Event::Paste("http://127.0.0.1/changed".into()),
+        ],
+    );
+    assert_eq!(
+        app.shared.lock().unwrap().docs[&path].edits[&0].url,
+        "http://127.0.0.1/changed"
+    );
+    draw(
+        &ctx,
+        &mut app,
+        vec![
+            key(Key::A, Modifiers::COMMAND),
+            Event::Paste(original.clone()),
+        ],
+    );
     assert_eq!(
         app.shared.lock().unwrap().docs[&path].edits[&0].url,
         original
@@ -224,7 +249,7 @@ async fn appearance_menu_applies_and_persists_each_choice() {
         ("Light", ThemePreference::Light),
         ("System", ThemePreference::System),
     ] {
-        click(&ctx, &mut app, pos2(943., 20.));
+        click(&ctx, &mut app, pos2(992., 20.));
         draw(&ctx, &mut app, vec![]);
         let out = draw(&ctx, &mut app, vec![]);
         let point = out
@@ -1114,4 +1139,33 @@ async fn temporary_close_cancel_and_failed_first_save_preserve_draft() {
     assert_eq!(app.tabs[0].draft, before);
     assert!(app.tabs[0].reply.is_some() && app.tabs[0].key.is_none());
     assert!(app.shared.lock().unwrap().global.is_empty());
+}
+
+#[tokio::test]
+async fn explicit_discard_is_absent_after_quit_and_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = Context::default();
+    style::setup(&ctx);
+    let mut app = Desktop::default();
+    app.session.root = Some(dir.path().into());
+    app.session.main = true;
+    app.tabs[0].draft.url = "http://127.0.0.1/discard".into();
+    app.tabs.push(Tab::temporary());
+    app.tabs[1].draft.url = "http://127.0.0.1/keep".into();
+    draw(&ctx, &mut app, vec![]);
+    draw(&ctx, &mut app, vec![key(Key::W, Modifiers::COMMAND)]);
+    choose(&ctx, &mut app, "Discard Request");
+    app.quit = true;
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !app.closed {
+            draw(&ctx, &mut app, vec![]);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut restart = Desktop::default();
+    restart.restore(session::read(dir.path()).unwrap());
+    assert_eq!(restart.tabs.len(), 1);
+    assert!(restart.tabs[0].draft.url.ends_with("/keep"));
 }

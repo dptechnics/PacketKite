@@ -82,6 +82,9 @@ pub struct Probe {
     _temp: Option<tempfile::TempDir>,
     start: Instant,
     mode: String,
+    scene: String,
+    steps: usize,
+    switches: Vec<u128>,
     first: Option<u128>,
     reported: bool,
     second: bool,
@@ -92,6 +95,25 @@ pub struct Probe {
 impl Probe {
     pub fn new(mut app: Desktop, start: Instant, ctx: &egui::Context) -> Self {
         let mode = std::env::var("KITE_PROBE").unwrap_or_default();
+        let scene = std::env::var("KITE_SCENE")
+            .ok()
+            .filter(|_| std::path::Path::new("disposable.flag").exists())
+            .unwrap_or_default();
+        if scene == "seed" && std::path::Path::new("disposable.flag").exists() {
+            let path = std::path::Path::new("devices.json").canonicalize().unwrap();
+            let shared = app.shared.clone();
+            let mut store = shared.lock().unwrap();
+            store.docs.insert(
+                path.clone(),
+                Collection::new(Document::open(&path).unwrap()),
+            );
+            store.add(packetkite::catalog::inspect(&path).unwrap(), ctx);
+            app.expanded.insert(path.clone());
+            app.tabs[0].draft.url = "http://127.0.0.1:18080/status".into();
+            app.tabs[0].draft.method = "POST".into();
+            app.settings(path.clone());
+            app.select(&path, 0, &mut store, ctx);
+        }
         let mut temp = None;
         let mut second = false;
         if mode.starts_with("edit-")
@@ -137,6 +159,9 @@ impl Probe {
             _temp: temp,
             start,
             mode,
+            scene,
+            steps: 0,
+            switches: Vec::new(),
             first: None,
             reported: false,
             second,
@@ -227,6 +252,9 @@ impl Probe {
             _ => self.app.draw(ui),
         }
         if self.mode.is_empty() {
+            if !self.scene.is_empty() {
+                self.session_scene(&ctx)
+            }
             return;
         }
         if self.mode.starts_with("native-") {
@@ -538,7 +566,12 @@ impl Drop for Active {
     }
 }
 
-/// Opt-in review harness. Emit counts only, outside the UI thread and store lock.
+/// Most recently created window's initial surface, for the isolated Win64 ownership test.
+#[cfg(feature = "software")]
+pub(crate) static FIRST_BUFFER: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Opt-in review harness. Sample outside the UI thread and store lock.
 #[cfg(feature = "software")]
 pub(crate) fn sample(shared: &super::Shared) -> std::io::Result<()> {
     if std::env::var_os("KITE_COUNTS").is_none() {
@@ -548,6 +581,8 @@ pub(crate) fn sample(shared: &super::Shared) -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("review counts".into())
         .spawn(move || {
+            let ownership = std::env::var_os("KITE_SURFACE_TEST").is_some()
+                && std::path::Path::new("disposable.flag").is_file();
             let Ok(mut log) = std::fs::File::create_new("counts.csv") else {
                 return;
             };
@@ -563,9 +598,14 @@ pub(crate) fn sample(shared: &super::Shared) -> std::io::Result<()> {
                     )
                 };
                 let load = |v: &AtomicU64| v.load(Ordering::Relaxed);
+                let extra = if ownership {
+                    format!(",{}", FIRST_BUFFER.load(Ordering::Relaxed))
+                } else {
+                    String::new()
+                };
                 if writeln!(
                     log,
-                    "{views},{},{},{},{},{rows},{entries},{}",
+                    "{views},{},{},{},{},{rows},{entries},{}{extra}",
                     packetkite::document::live_documents(),
                     load(&WATCHERS),
                     load(&DIRS),
@@ -579,4 +619,72 @@ pub(crate) fn sample(shared: &super::Shared) -> std::io::Result<()> {
             }
         })?;
     Ok(())
+}
+
+impl Probe {
+    fn session_scene(&mut self, ctx: &egui::Context) {
+        if self.scene == "seed" {
+            return;
+        }
+        if self.scene == "switch" {
+            if self.reported {
+                return;
+            }
+            if let Some(result) = &self.app.tabs[self.app.current].reply {
+                assert!(result.is_ok());
+                if self.steps > 0 {
+                    self.switches.push(self.start.elapsed().as_micros());
+                }
+                self.start = Instant::now();
+                self.steps += 1;
+                if self.steps <= 100 {
+                    self.app.current = (self.app.current + 1) % self.app.tabs.len();
+                } else if std::path::Path::new("disposable.flag").is_file() {
+                    self.reported = true;
+                    self.app.tabs.clear();
+                    self.app.tabs.push(super::Tab::temporary());
+                    self.app.current = 0;
+                    let shared = self.app.shared.clone();
+                    let mut store = shared.lock().unwrap();
+                    self.app.bind(ctx, &mut store);
+                    store.collect();
+                    let mut times = std::fs::File::create_new("latency.csv").unwrap();
+                    writeln!(times, "switch,elapsed_us").unwrap();
+                    for (i, us) in self.switches.iter().enumerate() {
+                        writeln!(times, "{},{us}", i + 1).unwrap();
+                    }
+                    drop(times);
+                    std::fs::write(
+                        "switched.txt",
+                        super::session::READS.load(Ordering::Relaxed).to_string(),
+                    )
+                    .unwrap();
+                }
+                ctx.request_repaint_after(Duration::from_millis(100));
+            }
+            return;
+        }
+        if self.scene == "search" {
+            self.app.organize.searching = true;
+            self.app.organize.filter = "devices".into();
+        }
+        if self.scene == "structured"
+            && self.steps == 0
+            && let Some((path, index)) = &self.app.tabs[self.app.current].key
+            && let Ok(mut store) = self.app.shared.lock()
+            && let Some(file) = store.docs.get_mut(path)
+        {
+            let d = file.edits.get_mut(index).unwrap();
+            d.params[1].value = Some("weather%20station".into());
+            d.rebuild_url();
+            self.steps = 1;
+        }
+        if !self.reported && self.start.elapsed().as_millis() > 850 {
+            self.reported = true;
+            ctx.request_screenshot(|img| write_png(false, &img).unwrap());
+        }
+        if !self.reported {
+            ctx.request_repaint_after(Duration::from_millis(80))
+        }
+    }
 }

@@ -17,6 +17,8 @@ software = ["dep:egui-winit", "dep:winit", "dep:softbuffer", "dep:egui_software_
 review = ["dep:png"]
 
 [dependencies]
+# Stable item fingerprints using the existing rustls provider.
+aws-lc-rs = { version = "1.20", default-features = false }
 png = { version = "0.18", optional = true }
 egui = { version = "=0.38.1", features = ["default_fonts"] }
 egui-winit = { version = "=0.38.1", optional = true, default-features = false, features = ["clipboard", "wayland", "x11"] }

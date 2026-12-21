@@ -1,7 +1,9 @@
 use egui::*;
 pub mod appearance;
 mod editor;
+mod find;
 mod response;
+mod settings;
 pub mod style;
 use packetkite::{
     request::Draft,
@@ -47,6 +49,7 @@ impl<T> Drop for Job<T> {
 
 mod operations;
 mod organize;
+pub(crate) mod session;
 mod sidebar;
 mod store;
 mod tabs;
@@ -88,7 +91,12 @@ struct Tab {
     trail: String,
     draft: Draft,
     active: Option<Job<Result<Reply, String>>>,
-    reply: Option<Result<Reply, String>>,
+    reply: Option<Result<std::sync::Arc<Reply>, String>>,
+    previous: Option<session::Body>,
+    reading: Option<Job<Result<std::sync::Arc<Reply>, String>>>,
+    pending: Option<session::Link>,
+    settings: Option<PathBuf>,
+    unavailable: bool,
     headers: bool,
     page: usize,
     started: bool,
@@ -103,6 +111,8 @@ impl Tab {
         }
     }
     fn dispatch(&mut self, ctx: &Context, mut target: Option<(&mut Collection, usize)>) {
+        self.previous = None;
+        self.reading = None;
         self.reply = None;
         self.page = 0;
         self.headers = false;
@@ -120,55 +130,84 @@ impl Tab {
             Err(e) => self.reply = Some(Err(e)),
         }
     }
-    fn editor(&mut self, ui: &mut Ui, store: &mut Store, modal: bool) {
+    fn editor(
+        &mut self,
+        ui: &mut Ui,
+        store: &mut Store,
+        modal: bool,
+        layout: &mut session::Layout,
+    ) {
         let ctx = ui.ctx().clone();
         let popup = Popup::is_any_open(&ctx) || modal;
         let shortcut = !popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let c = colors(ui);
-        let limit = (ui.available_height() - 170.).max(204.);
-        let panel = Panel::top(Id::unique(("editor", self.id)))
-            .frame(style::frame(c.paper, PAD, 8))
-            .default_size(if self.key.is_some() { 286. } else { 222. })
-            .size_range(200.0..=limit)
-            .resizable(true)
-            .show(ui, |ui| {
-                ui.set_min_height(ui.available_height());
-                let busy = self.active.is_some();
-                let mut file = self
-                    .key
-                    .as_ref()
-                    .and_then(|(p, i)| store.docs.get_mut(p).map(|f| (f, *i)));
-                let before = file.as_ref().map(|(f, _)| f.generation);
-                let send = if let Some((f, id)) = file.as_mut() {
-                    f.edit(ui, *id, busy, &self.trail, &mut self.skip_scripts)
-                } else {
-                    ui.label(heading("New request"));
-                    ui.add_space(4.);
-                    let (send, save, _) =
-                        editor::editor(ui, &mut self.draft, !self.started, busy, None);
-                    self.save_as = save
-                        || (!popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)));
-                    send
-                };
-                if !self.started {
-                    ctx.request_repaint();
-                    self.started = true;
+        let side = layout.side;
+        let space = if side {
+            ui.available_width()
+        } else {
+            ui.available_height()
+        };
+        let ratio = &mut layout.ratios[usize::from(side)];
+        let min = if side { 400. } else { 200. };
+        let limit = (space - if side { 265. } else { 170. }).max(min);
+        let panel = if side {
+            Panel::left("request-horizontal")
+        } else {
+            Panel::top("request-vertical")
+        }
+        .frame(style::frame(c.paper, PAD, 8))
+        .default_size((space * *ratio).clamp(min, limit))
+        .size_range(min..=limit)
+        .resizable(true)
+        .show(ui, |ui| {
+            if side {
+                ui.set_min_width(ui.available_width())
+            } else {
+                ui.set_min_height(ui.available_height())
+            }
+            let busy = self.active.is_some();
+            let mut file = self
+                .key
+                .as_ref()
+                .and_then(|(p, i)| store.docs.get_mut(p).map(|f| (f, *i)));
+            let before = file.as_ref().map(|(f, _)| f.generation);
+            let send = if let Some((f, id)) = file.as_mut() {
+                f.edit(ui, *id, busy, &self.trail, &mut self.skip_scripts)
+            } else {
+                ui.label(heading("New request"));
+                ui.add_space(4.);
+                let (send, save, _) =
+                    editor::editor(ui, &mut self.draft, !self.started, busy, None);
+                self.save_as = save
+                    || (!popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)));
+                send
+            };
+            if !self.started {
+                ctx.request_repaint();
+                self.started = true;
+            }
+            if busy {
+                if send || (!popup && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
+                    self.active = None;
+                    self.reply = Some(Err("Cancelled".into()));
                 }
-                if busy {
-                    if send || (!popup && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
-                        self.active = None;
-                        self.reply = Some(Err("Cancelled".into()));
-                    }
-                } else if send || shortcut {
-                    self.dispatch(&ctx, file.take());
-                }
-                if let Some((p, _)) = &self.key
-                    && store.docs.get(p).map(|f| f.generation) != before
-                {
-                    store.wake()
-                }
-            });
-        let grip = Rect::from_center_size(panel.response.rect.center_bottom(), vec2(34., 4.));
+            } else if send || shortcut {
+                self.dispatch(&ctx, file.take());
+            }
+            if let Some((p, _)) = &self.key
+                && store.docs.get(p).map(|f| f.generation) != before
+            {
+                store.wake()
+            }
+        });
+        let rect = panel.response.rect;
+        *ratio =
+            ((if side { rect.width() } else { rect.height() }) / space.max(1.)).clamp(0.1, 0.9);
+        let grip = if side {
+            Rect::from_center_size(rect.right_center(), vec2(4., 34.))
+        } else {
+            Rect::from_center_size(rect.center_bottom(), vec2(34., 4.))
+        };
         CentralPanel::default()
             .frame(style::frame(c.paper, PAD, 2))
             .show(ui, |ui| self.result(ui));
@@ -179,6 +218,7 @@ impl Tab {
 type Picker = Job<Result<Option<Command>, String>>;
 pub(crate) struct Desktop {
     pub(crate) id: u64,
+    pub(crate) session: session::State,
     shared: Shared,
     tabs: Vec<Tab>,
     current: usize,
@@ -192,6 +232,7 @@ pub(crate) struct Desktop {
     locating: Option<PathBuf>,
     pub(crate) message: Option<String>,
     hidden: bool,
+    search: find::Search,
     closing: bool,
     prompt: Option<tabs::Prompt>,
     quit: bool,
@@ -204,6 +245,7 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             id: unique(),
+            session: Default::default(),
             shared: Shared::default(),
             tabs: vec![Tab::temporary()],
             current: 0,
@@ -217,6 +259,7 @@ impl Default for Desktop {
             locating: None,
             message: None,
             hidden: false,
+            search: Default::default(),
             closing: false,
             prompt: None,
             quit: false,
@@ -273,7 +316,17 @@ impl Desktop {
             ctx: ctx.clone(),
             viewport: ctx.viewport_id(),
             keys: self.tabs.iter().filter_map(|t| t.key.clone()).collect(),
-            expanded: self.expanded.clone(),
+            expanded: self
+                .expanded
+                .iter()
+                .cloned()
+                .chain(self.tabs.iter().filter_map(|t| {
+                    t.pending
+                        .as_ref()
+                        .map(|l| l.path.clone())
+                        .or_else(|| t.settings.clone())
+                }))
+                .collect(),
             running: vec![],
             updates: store
                 .views
@@ -286,7 +339,7 @@ impl Desktop {
     fn poll(&mut self, ctx: &Context) {
         for tab in &mut self.tabs {
             if let Some(reply) = done(&mut tab.active) {
-                tab.reply = Some(reply)
+                tab.reply = Some(reply.map(std::sync::Arc::new))
             }
         }
         if let Some(result) = done(&mut self.scan) {
@@ -336,6 +389,21 @@ impl Desktop {
         }
         store.poll(&ctx);
         self.updates(&mut store, &ctx);
+        self.session_poll(&ctx, &mut store);
+        if self.session.saving.is_some() || self.closing {
+            if self.closing {
+                self.closed = true;
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            } else {
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    ctx.send_viewport_cmd(ViewportCommand::CancelClose)
+                }
+                CentralPanel::default().show(ui, |ui| {
+                    ui.centered_and_justified(|ui| ui.label("Saving session…"));
+                });
+            }
+            return;
+        }
         for f in &mut self.local {
             if let Some(doc) = store.docs.get(&f.path) {
                 f.name = doc.doc.name.clone();
@@ -348,8 +416,10 @@ impl Desktop {
         self.organizer(&ctx, &mut store);
         self.updates(&mut store, &ctx);
         let before = self.expanded.len();
-        self.expanded
-            .retain(|p| store.global.iter().chain(&self.local).any(|e| e.path == *p));
+        if store.index_ready() {
+            self.expanded
+                .retain(|p| store.global.iter().chain(&self.local).any(|e| e.path == *p));
+        }
         if before != self.expanded.len() {
             self.bind(&ctx, &mut store);
             store.collect();
@@ -367,6 +437,24 @@ impl Desktop {
             self.quit = !store.working() && !self.organize.modal();
         }
         let c = colors(ui);
+        let had_popup = Popup::is_any_open(&ctx)
+            || self.about
+            || self.prompt.is_some()
+            || self.organize.modal()
+            || self.session.failure.is_some();
+        if !Popup::is_any_open(&ctx)
+            && self.about
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.about = false;
+        } else if !had_popup
+            && self.organize.searching
+            && !self.hidden
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.organize.searching = false;
+            self.organize.filter.clear();
+        }
         self.toolbar(ui, &mut store);
         let mode = ctx.options(|o| o.theme_preference);
         if store.preference != Some(mode) {
@@ -427,14 +515,44 @@ impl Desktop {
         }
         self.tab_bar(ui, &mut store);
         self.confirm(&ctx, &mut store);
-        let modal = self.prompt.is_some() || self.organize.modal();
+        let modal = had_popup
+            || self.prompt.is_some()
+            || self.organize.modal()
+            || self.session.failure.is_some()
+            || self.session.saving.is_some();
         let tab = &mut self.tabs[self.current];
         let frozen = store.frozen(tab.id, tab.key.as_ref());
         ui.push_id(tab.id, |ui| {
-            if frozen {
+            if frozen || self.session.saving.is_some() {
                 ui.disable()
             }
-            tab.editor(ui, &mut store, modal || frozen)
+            if let Some(path) = tab.settings.as_ref().or_else(||tab.pending.as_ref().map(|l|&l.path)) {
+                let show_settings = tab.settings.is_some();
+                CentralPanel::default().frame(style::frame(c.paper,24,20)).show(ui,|ui|{
+                    if show_settings && let Some(file)=store.docs.get(path) {
+                        if settings::show(ui, path, file, &store.global, &self.local) {
+                            self.expanded.insert(path.clone());
+                            self.hidden=false;
+                            self.local_active = !store.global.iter().any(|e|e.path==*path);
+                            self.organize.rename(path.clone(),vec![],file.doc.name.clone());
+                            ctx.request_repaint();
+                        }
+                    } else if store.loading(path) || !tab.unavailable {
+                        ui.spinner();
+                        ui.label("Opening collection…");
+                    } else {
+                        ui.heading(if show_settings {"Collection unavailable"} else {"Request unavailable"});
+                        ui.label("The file is missing, changed or ambiguous. Select the item again to open it safely.");
+                        ui.label(path.display().to_string());
+                        if ui.button("Retry").clicked() {
+                            tab.unavailable=false;
+                            ctx.request_repaint();
+                        }
+                    }
+                });
+            } else {
+                tab.editor(ui, &mut store, modal || frozen,&mut self.session.layout)
+            }
         });
         if std::mem::take(&mut tab.save_as) {
             self.first_save(self.current, false, &store);
@@ -446,6 +564,29 @@ impl Desktop {
                 .iter()
                 .filter_map(|t| Some((t.key.clone()?, t.active.as_ref()?.task.abort_handle())))
                 .collect();
+        }
+        let tab = &self.tabs[self.current];
+        if self.session.timing && tab.started && store.index_ready() && store.appearance.ready() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos();
+            let first = *self.session.ready.get_or_insert(now);
+            if tab.previous.is_none() || tab.reply.is_some() {
+                self.session.timing = false;
+                let reads = session::READS.load(Ordering::Relaxed);
+                let documents = store.docs.len();
+                if let Some(dir) = self.session.root.clone() {
+                    tokio::task::spawn_blocking(move || {
+                        use std::io::Write;
+                        if let Ok(mut f) =
+                            std::fs::File::create_new(dir.with_file_name("startup.csv"))
+                        {
+                            let _ = writeln!(f, "{first},{now},{reads},{documents}");
+                        }
+                    });
+                }
+            }
         }
         if self.closing {
             self.closed = true;

@@ -19,6 +19,7 @@ pub(super) struct Binding {
 }
 #[derive(Default)]
 pub(crate) struct Store {
+    pub(super) writer_session: super::session::Writer,
     pub(super) ops: super::operations::Operations,
     pub(super) global: Vec<Reference>,
     pub(super) docs: HashMap<PathBuf, Collection>,
@@ -123,6 +124,9 @@ impl Store {
         self.writing = Some(Job::spawn(ctx, async move {
             task.await.map_err(|e| e.to_string())?
         }));
+    }
+    pub(super) fn index_ready(&self) -> bool {
+        self.restoring.is_none()
     }
     pub(super) fn loading(&self, path: &Path) -> bool {
         self.loading.contains_key(path)

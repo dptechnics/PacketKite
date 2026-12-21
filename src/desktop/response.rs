@@ -25,6 +25,8 @@ impl Tab {
                 Align2::CENTER_CENTER,
                 if waiting {
                     "Waiting for response…"
+                } else if self.previous.is_some() {
+                    "Opening previous response…"
                 } else {
                     "No response yet"
                 },
@@ -115,6 +117,10 @@ impl Tab {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
         ui.horizontal_wrapped(|ui| {
+            if self.previous.is_some() {
+                ui.colored_label(c.accent, "Previous result")
+                    .on_hover_text(format!("Received at {} s since Unix epoch", r.timestamp));
+            }
             let body = ui.selectable_value(&mut self.headers, false, "Body");
             let headers = ui.selectable_value(&mut self.headers, true, "Headers");
             if body.changed() || headers.changed() {
@@ -126,10 +132,7 @@ impl Tab {
                 } else {
                     ui.colored_label(
                         c.muted,
-                        format!(
-                            "Preview cache full · first {} bytes retained",
-                            r.preview.len()
-                        ),
+                        format!("Incomplete preview · {} bytes retained", r.preview.len()),
                     );
                 }
             }

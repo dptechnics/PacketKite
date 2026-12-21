@@ -97,8 +97,9 @@ fn named(name: &str, draft: Option<&Draft>) -> Result<String> {
         .iter()
         .map(|h| serde_json::json!({"key":h.key,"value":h.value,"disabled":h.disabled}))
         .collect::<Vec<_>>();
+    let url: serde_json::Value = serde_json::from_str(&url::render("", d)?).map_err(err)?;
     Ok(
-        serde_json::json!({"name":name,"request":{"method":d.method,"url":d.url,"header":headers}})
+        serde_json::json!({"name":name,"request":{"method":d.method,"url":url,"header":headers}})
             .to_string(),
     )
 }

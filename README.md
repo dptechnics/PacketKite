@@ -1,10 +1,10 @@
 # PacketKite
 
-Native HTTP client for Windows, Linux and macOS. M2a collection editing review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
+Native HTTP client for Windows, Linux and macOS. M2b session and editor review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
 
 ## Appearance
 
-Click the half-filled circle just left of **About** and choose **System**, **Light** or **Dark**. System is the default and follows desktop theme events. Changes take effect immediately. Native decorations follow where the window system supports it.
+Click the half-filled circle at the right of the toolbar and choose **System**, **Light** or **Dark**. System is the default and follows desktop theme events. Changes take effect immediately. Native decorations follow where the window system supports it.
 
 Only an explicit choice saves the preference. The file is `%APPDATA%\PacketKite\appearance` on Windows, `~/Library/Application Support/PacketKite/appearance` on macOS and `$XDG_CONFIG_HOME/PacketKite/appearance` on Linux (default `~/.config/PacketKite/appearance`). For troubleshooting, setting `PACKETKITE_LOG_APPEARANCE=1` prints the startup preference, effective theme and OS theme to redirected standard error. No log file is created by the app.
 
@@ -69,6 +69,51 @@ the active collection across windows. Use Cmd on macOS. Send captures the
 request and independently attempts the same save. Discard restores one
 request in every view. Edited temporary tabs offer Save Request, Discard Request and Cancel.
 
+## Editing requests
+
+Use Ctrl+O to open a collection, Ctrl+P to find a request and Ctrl+Enter
+to send. Use Cmd on macOS. Escape dismisses a menu before cancelling an
+exchange. The method menu accepts custom tokens. Switch between **Stacked**
+and **Side by side** and drag the divider. **Hide sidebar** gives the editor
+more room. Open **Collection settings** from a collection menu or Tools.
+
+Edit the URL directly or use **Parameters**. Uncheck **=** for a bare key.
+The first checkbox controls whether a row is sent. The arrows change order.
+A string URL stays a string until a disabled row or description needs an
+object. A shorthand request that cannot represent the edit reports a save
+error. If raw and structured URLs disagree, choose the intended source before
+sending or saving a URL change. Unrelated edits leave the URL intact.
+
+## Sessions and privacy
+
+Launch without arguments after a normal quit to restore the main editor.
+A fresh session starts with a focused GET. Closing an edited temporary tab
+asks whether to save or discard it. Leaving the tab open at quit keeps the
+draft, including edits made after Send. Resolve unsaved collection changes
+separately. Directory windows contribute unassigned drafts and stay closed.
+A failed session write offers Cancel, Retry and Quit without saving. The last
+option can lose drafts and bring back older tabs. There is no crash journal.
+
+**Treat session files as private plaintext.** They include paths, literal
+request fields, placeholders, response headers and up to 512 KiB of each
+latest response. A manually entered secret or a token returned in JSON can
+remain on disk. Runtime cookie and authorization response headers are
+redacted. Restart never sends a request or reconstructs authentication state.
+A previous result can predate the current edits. Missing or ambiguous
+requests need manual selection. An unavailable preview does not block editing.
+
+With all windows closed, remove the session directory to forget tabs and
+previews. This also removes unsaved temporary requests. Global and appearance
+preferences are separate. Check backups and profile synchronization as well.
+
+| Platform | Session directory |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\PacketKite\session` |
+| macOS | `~/Library/Application Support/PacketKite/session` |
+| Linux | `$XDG_CONFIG_HOME/PacketKite/session` or `~/.config/PacketKite/session` |
+
+See the [session format](ARCHITECTURE.md) and [M2b results and screenshots](measurements/SESSION.md).
+
 ## Organizing collections
 
 The **+** beside Global starts New Collection. Pick a JSON filename in the
@@ -84,8 +129,8 @@ commits the name. Escape cancels. Use F2 on a selected row to rename it.
 
 Expand the target collection first. Drag an item to an insertion line,
 a highlighted folder or a collection root. Hold Ctrl when dropping to copy.
-Moving a folder includes its descendants. Find filters names in expanded
-collections. Dragging collection headers changes only sidebar order.
+Moving a folder includes its descendants. Find includes collection, folder and request names, methods and URLs.
+Unopened files are searched in the background with up to 200 hits. Dragging collection headers changes only sidebar order.
 
 **Structural changes immediately save all pending edits in the affected
 collections across windows.** Copy saves only the destination. Remove from
@@ -109,10 +154,10 @@ See [M2a results and screenshots](measurements/EDITING.md).
 4. Copy `fixtures/postman/roundtrip.json` to a disposable directory. Use Open collection or Ctrl+O and select Lab → Devices → List devices. Save with Ctrl+S. Confirm bytes and modification time are unchanged. Set X-Device to walter-02 and Send. Compare against `fixtures/postman/expected-after-edit.json` with `Get-FileHash`. Check repeated tags, absence of X-Disabled on the wire and the sibling script warning.
 5. On another disposable copy, change the header and make the file read-only before Send. Expect HTTP 200 alongside Not saved. Toggle Hide sidebar. Restore write access, choose Retry save and confirm the server receives no second request. Repeat with an external edit and confirm external bytes survive. Use Resolve and Save As to preserve a separate copy. Verify a newer external edit prevents an outdated overwrite.
 6. In two disposable files, create nested folders, move one request and Ctrl+drag a folder to copy. Reopen both files and check order. Confirm that cancelling a deletion or removal changes neither file.
-7. Close with unsaved edits and cancel the prompt. Save before quitting. Temporary requests have no persistence or recovery in this build.
+7. Close a modified collection tab, cancel, then save. Send a temporary POST to loopback. Change the draft URL, switch layouts, discard a second temporary tab and quit. Relaunch without arguments with the server stopped. Check the latest draft, previous result, active tab, layout and absence of the discarded tab.
 
 ## Review scope
 
-Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string URLs and existing header keys and values. Structured URLs and file-backed header enablement are read-only. Add, remove and enable controls apply to temporary headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each in 8 KiB pages within a shared 8 MiB budget. No body export, history, session restoration or automatic redirects.
+Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each in 8 KiB pages within a shared 8 MiB budget. No body export, Logbook or automatic redirects.
 
 [Measurements and captures](measurements/README.md) · [Architecture](ARCHITECTURE.md) · [Milestones](PROGRESS.md)

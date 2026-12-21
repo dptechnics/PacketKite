@@ -1,6 +1,7 @@
 //! Source-preserving Postman v2.1 adapter. All parsing and writes run off the UI thread.
 mod json;
 pub mod structure;
+mod url;
 use crate::request::{Draft, Header};
 use json::Node;
 use std::{
@@ -19,12 +20,19 @@ pub enum Item {
 }
 pub struct Entry {
     id: Option<String>,
+    /// Fingerprint of the complete item for conservative offline tab matching.
+    pub fingerprint: [u8; 32],
     pub name: String,
     pub draft: Draft,
     pub blocked: Option<String>,
     pub scripts: bool,
     method: Option<Span>,
     url: Option<Span>,
+    request: Span,
+    header: Option<Span>,
+    pub inconsistent: bool,
+    pub assembled: Option<String>,
+    pub header_editable: bool,
     headers: Vec<(Span, Span)>,
 }
 impl Entry {
@@ -89,7 +97,7 @@ fn joined(node: &Node, separator: &str) -> Option<String> {
         Some(
             node.items
                 .iter()
-                .map(Node::text)
+                .map(|n| n.text().or_else(|| n.string("value")))
                 .collect::<Option<Vec<_>>>()?
                 .join(separator),
         )
@@ -98,38 +106,34 @@ fn joined(node: &Node, separator: &str) -> Option<String> {
     }
 }
 fn components(url: &Node) -> Option<String> {
-    if url.get("variable").is_some_and(|v| !v.items.is_empty()) || url.get("hash").is_some() {
-        return None;
+    let mut d = Draft::default();
+    if let Some(s) = url.string("protocol").filter(|s| !s.is_empty()) {
+        d.url.push_str(&format!("{s}://"))
     }
-    let mut s = format!(
-        "{}://{}",
-        url.string("protocol")?,
-        joined(url.get("host")?, ".")?
-    );
-    if let Some(port) = url.string("port") {
-        s.push(':');
-        s.push_str(&port);
+    d.url.push_str(&joined(url.get("host")?, ".")?);
+    if let Some(port) = url.string("port").filter(|p| !p.is_empty()) {
+        d.url.push(':');
+        d.url.push_str(&port)
     }
-    if let Some(path) = url.get("path") {
-        s.push('/');
-        s.push_str(&joined(path, "/")?)
+    if let Some(path) = url
+        .get("path")
+        .filter(|p| !p.array() || !p.items.is_empty())
+    {
+        d.url.push('/');
+        d.url.push_str(&joined(path, "/")?)
     }
     if let Some(query) = url.get("query") {
         if !query.array() {
             return None;
         }
-        let mut sep = '?';
-        for part in query.items.iter().filter(|v| v.enabled()) {
-            s.push(sep);
-            sep = '&';
-            s.push_str(&part.string("key")?);
-            if let Some(v) = part.string("value") {
-                s.push('=');
-                s.push_str(&v);
-            }
-        }
+        d.params = url::rows(query);
+        d.rebuild_url();
     }
-    Some(s)
+    if let Some(hash) = url.string("hash").filter(|s| !s.is_empty()) {
+        d.url.push('#');
+        d.url.push_str(&hash)
+    }
+    Some(d.url)
 }
 
 fn entry(name: String, req: &Node, policy: Policy) -> Entry {
@@ -139,7 +143,7 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
     } else if policy.options {
         Some("Unsupported protocol options")
     } else if req.get("body").is_some_and(|b| !b.null() && b.enabled()) {
-        Some("Request bodies are unsupported in M1")
+        Some("Request bodies are unsupported in this build")
     } else {
         None
     };
@@ -151,26 +155,31 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
     } else if req.text().is_none() {
         blocked = Some("Missing request method")
     }
-    let mut url = None;
     let target = req.get("url").unwrap_or(req);
-    if let Some(value) = target.text() {
-        draft.url = value;
-        url = Some(target.span.clone())
+    let url = (target.text().is_some() || req.get("url").is_some() && target.raw.starts_with('{'))
+        .then(|| target.span.clone());
+    let assembled = components(target);
+    draft.url = target
+        .text()
+        .or_else(|| target.string("raw"))
+        .or_else(|| assembled.clone())
+        .unwrap_or_default();
+    let inconsistent = target.get("raw").is_some()
+        && target
+            .fields
+            .keys()
+            .any(|k| matches!(k.as_str(), "host" | "path" | "protocol" | "query" | "port"))
+        && assembled.as_ref() != Some(&draft.url);
+    if let Some(query) = target.get("query") {
+        draft.params = url::rows(query)
     } else {
-        let assembled = components(target);
-        draft.url = target
-            .string("raw")
-            .or_else(|| assembled.clone())
-            .unwrap_or_default();
-        if assembled.as_ref() != Some(&draft.url) && target.fields.keys().any(|k| k != "raw") {
-            blocked = Some(
-                "Inconsistent or unsupported structured URL. Review raw and component fields before sending",
-            );
-        }
+        draft.parse_url()
     }
+    let mut header_editable = req.raw.starts_with('{');
     let mut headers = vec![];
     if let Some(rows) = req.get("header") {
         if !rows.array() {
+            header_editable = false;
             blocked = Some("Unsupported header format")
         }
         for h in &rows.items {
@@ -182,18 +191,26 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
                     value,
                     disabled: !h.enabled(),
                 });
+                draft.header_meta.push(Some(h.raw.into()));
                 headers.push((k.span.clone(), v.span.clone()));
             } else {
+                header_editable = false;
                 blocked = Some("Unsupported header row")
             }
         }
     }
     Entry {
         id: None,
+        fingerprint: [0; 32],
         name,
         draft,
         blocked: blocked.map(String::from),
         scripts: policy.scripts,
+        request: req.span.clone(),
+        header: req.get("header").map(|v| v.span.clone()),
+        header_editable,
+        inconsistent,
+        assembled,
         method,
         url,
         headers,
@@ -213,6 +230,9 @@ fn walk(node: &Node, policy: Policy, entries: &mut Vec<Entry>) -> Result<Vec<Ite
             tree.push(Item::Request(entries.len()));
             let mut value = entry(name, req, policy.inherit(child));
             value.id = child.string("id");
+            use aws_lc_rs::digest::{SHA256, digest};
+            let hash = digest(&SHA256, child.raw.as_bytes());
+            value.fingerprint.copy_from_slice(hash.as_ref());
             entries.push(value);
         } else {
             tree.push(Item::Folder(name, walk(child, policy, entries)?))
@@ -276,32 +296,68 @@ impl Document {
 
     fn patched(&self, edits: &Edits) -> Result<Option<Self>, String> {
         let mut patches = vec![];
-        let mut change = |span: Option<&Span>, old: &str, new: &str| -> Result<(), String> {
-            if old != new {
-                patches.push((
-                    span.ok_or("Field is read-only")?.clone(),
-                    serde_json::to_string(new).map_err(|e| e.to_string())?,
-                ));
-            }
-            Ok(())
-        };
         for (&id, draft) in edits {
             let e = self.entries.get(id).ok_or("Invalid request index")?;
-            change(e.method.as_ref(), &e.draft.method, &draft.method)?;
-            change(e.url.as_ref(), &e.draft.url, &draft.url)?;
-            if draft.headers.len() != e.headers.len() {
-                return Err("Header insertion or removal is unsupported".into());
+            if e.draft.method != draft.method {
+                patches.push((
+                    e.method.clone().ok_or("Method is read-only")?,
+                    serde_json::Value::String(draft.method.clone()).to_string(),
+                ));
             }
-            for ((k, v), (old, new)) in e
-                .headers
-                .iter()
-                .zip(e.draft.headers.iter().zip(&draft.headers))
-            {
-                if old.disabled != new.disabled {
-                    return Err("Header state is read-only".into());
+            if draft.reconcile || draft.url != e.draft.url || draft.params != e.draft.params {
+                if e.inconsistent && !draft.reconcile {
+                    return Err("Choose raw URL or components before saving URL changes".into());
                 }
-                change(Some(k), &old.key, &new.key)?;
-                change(Some(v), &old.value, &new.value)?;
+                let span = e.url.clone().ok_or("URL is read-only")?;
+                let mut synced = draft.clone();
+                if draft.params == e.draft.params && draft.url != e.draft.url {
+                    synced.parse_url()
+                }
+                let value = url::render(&self.source[span.clone()], &synced)?;
+                if self.source[span.clone()].starts_with('"')
+                    && e.request == span
+                    && value.starts_with('{')
+                {
+                    return Err("A shorthand request cannot retain parameter metadata".into());
+                }
+                patches.push((span, value));
+            }
+            if draft.headers == e.draft.headers {
+                continue;
+            }
+            if !e.header_editable {
+                return Err("Unsupported headers are read-only".into());
+            }
+            if draft.headers.len() != e.headers.len()
+                || draft.header_meta != e.draft.header_meta
+                || draft
+                    .headers
+                    .iter()
+                    .zip(&e.draft.headers)
+                    .any(|(a, b)| a.disabled != b.disabled)
+            {
+                let value = url::headers(draft)?;
+                if let Some(span) = e.header.clone() {
+                    patches.push((span, value))
+                } else {
+                    let pos = e.request.start + 1;
+                    patches.push((pos..pos, format!("\"header\":{value},")))
+                }
+            } else {
+                for ((k, v), (old, new)) in e
+                    .headers
+                    .iter()
+                    .zip(e.draft.headers.iter().zip(&draft.headers))
+                {
+                    for (span, a, b) in [(k, &old.key, &new.key), (v, &old.value, &new.value)] {
+                        if a != b {
+                            patches.push((
+                                span.clone(),
+                                serde_json::Value::String(b.clone()).to_string(),
+                            ))
+                        }
+                    }
+                }
             }
         }
         if patches.is_empty() {

@@ -1,4 +1,68 @@
-# PacketKite through M2a
+# PacketKite through M2b
+
+## M2b normal sessions
+
+The launch leader takes one snapshot on an argument-free startup after IPC
+registration and before native window creation. Geometry is available for
+the first window. Explicit launches keep their routing. Existing Global
+and appearance stores remain authoritative for ordering and theme.
+
+The private session directory contains UTF-8 `session.json` version 1
+(maximum 16 MiB) and immutable `preview-<20 alphanumerics>` files.
+The manifest holds layout, expanded paths, collapsed row indices, current
+index and ordered tabs. Each tab is a temporary template, a settings path
+or a saved link with a path, label, method, uniqueness flag and SHA-256
+of the original JSON item. The digest uses the existing locked rustls
+provider aws-lc-rs directly. A durable fingerprint needs a specified
+algorithm across releases. This adds no package to the resolved graph.
+A unique match at both ends can follow reordering. Even whitespace changes
+within the item can require manual selection. Folder expansion is positional.
+
+The initial pass skips malformed entries. Expanded collections and the active
+link use Store loading jobs. Closed trees without an active link can remain
+unparsed. A document indexes its own entries once. Inactive result references
+stay metadata-only. The active tab reads its preview once per selection
+through a blocking worker, under the transport's shared 8 MiB reservation.
+Switching drops the restored buffer. Live exchanges retain their own previews
+within the same budget. The body record carries the filename, received and
+stored byte counts, timestamp, status, version, elapsed time, filtered headers
+and interruption detail. Display uses the ordinary paged viewer. No restore
+path constructs a send plan. A failed body read leaves the request editable.
+
+Explicit tab close retains the save/discard flow. Normal window close resolves
+dirty file edits, freezes a snapshot and serializes publication on a worker.
+The main snapshot includes earlier auxiliary tabs. Other windows append to
+the stored session. Directory windows contribute only unassigned drafts.
+The process writer mutex orders closes in either sequence. This is not a
+cross-process lock across independent OS login sessions.
+
+New previews are synced and retained before atomic manifest replacement.
+On failure the worker rolls back staged files and returns a user decision.
+Only after success does it remove unused regular files matching the generated
+name format. The cap is 512 MiB of referenced preview data with 512 KiB per
+result. Replacement temporarily needs space for both generations. There is
+no background autosave, encrypted vault or implicit request log. Unix creates
+the session directory with mode 0700 and Windows uses the local profile ACL.
+See [privacy and paths](README.md#sessions-and-privacy).
+
+## M2b editor
+
+Both split orientations draw the same tab, draft and transport job. Each has
+a divider ratio. Settings reuse the tab strip and are unique by path within
+a window. Search filters virtual rows and debounces a cancellable scan over
+unopened files, one document at a time. Results contain bounded links.
+
+The adapter retains raw JSON fragments for row metadata. Ordered query
+rows preserve disabled entries, duplicate keys and absent versus empty values.
+URL edits match exact occurrences before matching changed values by key.
+Table edits escape structural delimiters while keeping existing percent
+escapes. Structured edits patch known components and leave opaque fields
+intact. Raw/component disagreement gates dispatch and URL writes until the
+user chooses. A completed save refreshes the draft only if the submitted
+revision still matches. Transport assembles a separate wire URL. Unresolved
+templates and path variables block sending.
+
+[Windows measurements and validation](measurements/SESSION.md)
 
 ## M2a collection editing
 

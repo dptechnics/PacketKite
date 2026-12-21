@@ -85,6 +85,7 @@ pub struct Tls {
 
 #[derive(Debug)]
 pub struct Reply {
+    pub timestamp: u64,
     pub status: hyper::StatusCode,
     pub version: hyper::Version,
     pub headers: String,
@@ -94,6 +95,94 @@ pub struct Reply {
     reservation: Reservation<'static>,
     pub tls: Option<Tls>,
     pub interrupted: Option<String>,
+}
+
+/// Metadata of a previous result. Does not include transport handles or a send plan.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct Previous {
+    pub timestamp: u64,
+    pub status: u16,
+    pub version: String,
+    pub headers: String,
+    pub elapsed: Duration,
+    pub bytes: u64,
+    pub stored: usize,
+    pub interrupted: Option<String>,
+}
+impl Reply {
+    pub fn previous(&self) -> Previous {
+        let headers = self
+            .headers
+            .lines()
+            .map(|line| {
+                if let Some((name, _)) = line.split_once(':')
+                    && matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "set-cookie"
+                            | "cookie"
+                            | "authorization"
+                            | "proxy-authorization"
+                            | "authentication-info"
+                            | "proxy-authentication-info"
+                    )
+                {
+                    return format!("{name}: [redacted]\n");
+                }
+                format!("{line}\n")
+            })
+            .collect();
+        Previous {
+            timestamp: self.timestamp,
+            status: self.status.as_u16(),
+            version: format!("{:?}", self.version),
+            headers,
+            elapsed: self.elapsed,
+            bytes: self.bytes,
+            stored: self.preview.len(),
+            interrupted: self.interrupted.clone(),
+        }
+    }
+}
+impl Previous {
+    /// Charge the same global cache as a live exchange before reading a saved preview.
+    pub fn restore(&self, reader: impl std::io::Read) -> Result<Reply, String> {
+        use std::io::Read;
+        if self.stored > PREVIEW || self.stored as u64 > self.bytes {
+            return Err("Invalid preview size".into());
+        }
+        let mut reservation = Reservation::default();
+        if self.stored > 0 {
+            reservation.0 = Some(
+                CACHE
+                    .try_acquire_many(self.stored as u32)
+                    .map_err(|_| "Preview budget in use")?,
+            );
+        }
+        let mut preview = vec![0; self.stored];
+        reader
+            .take(self.stored as u64)
+            .read_exact(&mut preview)
+            .map_err(|e| e.to_string())?;
+        use hyper::Version;
+        let version = match self.version.as_str() {
+            "HTTP/1.0" => Version::HTTP_10,
+            "HTTP/1.1" => Version::HTTP_11,
+            "HTTP/2.0" | "HTTP/2" => Version::HTTP_2,
+            _ => return Err("Unknown HTTP version".into()),
+        };
+        Ok(Reply {
+            timestamp: self.timestamp,
+            status: hyper::StatusCode::from_u16(self.status).map_err(|e| e.to_string())?,
+            version,
+            headers: self.headers.clone(),
+            elapsed: self.elapsed,
+            bytes: self.bytes,
+            preview,
+            reservation,
+            tls: None,
+            interrupted: self.interrupted.clone(),
+        })
+    }
 }
 
 /// Direct connections use bundled Mozilla roots, standard hostname verification and no redirects.
@@ -112,6 +201,10 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
         .await
         .map_err(|_| "Timed out waiting for response")??;
     let mut reply = Reply {
+        timestamp: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
         status: response.status(),
         version: response.version(),
         headers: String::new(),

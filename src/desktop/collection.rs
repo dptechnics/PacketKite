@@ -6,12 +6,14 @@ use packetkite::{
 };
 use std::sync::Arc;
 
+type Saved = Result<Option<(Document, Edits)>, String>;
+
 pub(super) struct Collection {
     pub rows: Vec<super::sidebar::Row>,
     pub doc: Arc<Document>,
     pub generation: u64,
     pub(super) edits: Edits,
-    running: Option<Job<Result<Option<Document>, String>>>,
+    running: Option<Job<Saved>>,
     queued: Option<Edits>,
     pub structural_error: bool,
     pub reserved: bool,
@@ -73,6 +75,9 @@ impl Collection {
         if let Some(reason) = &e.blocked {
             return Err(reason.clone());
         }
+        if e.inconsistent && !self.edits[&id].reconcile {
+            return Err("Choose raw URL or components before sending".into());
+        }
         if e.scripts && !skip_scripts {
             return Err("Confirm sending without scripts first".into());
         }
@@ -111,9 +116,12 @@ impl Collection {
     fn start(&mut self, ctx: &Context, edits: Edits) {
         let doc = self.doc.clone();
         self.running = Some(Job::spawn(ctx, async move {
-            tokio::task::spawn_blocking(move || doc.save(&edits))
-                .await
-                .map_err(|e| e.to_string())?
+            tokio::task::spawn_blocking(move || {
+                doc.save(&edits)
+                    .map(|result| result.map(|doc| (doc, edits)))
+            })
+            .await
+            .map_err(|e| e.to_string())?
         }));
     }
     pub fn poll(&mut self, ctx: &Context) {
@@ -122,7 +130,15 @@ impl Collection {
             self.running = None;
             match done {
                 Ok(next) => {
-                    if let Some(doc) = next {
+                    if let Some((doc, written)) = next {
+                        for (i, d) in &mut self.edits {
+                            // Refresh row metadata and escaped delimiters only for the revision we saved.
+                            if written.get(i) == Some(d) {
+                                d.clone_from(&doc.entries[*i].draft)
+                            } else if !doc.entries[*i].inconsistent {
+                                d.reconcile = false
+                            }
+                        }
                         self.doc = Arc::new(doc)
                     }
                     if !self.structural_error {
@@ -211,6 +227,27 @@ impl Collection {
         let Some(draft) = self.edits.get_mut(&id) else {
             return false;
         };
+        if entry.inconsistent && !draft.reconcile {
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, "URL components disagree.");
+                if ui.button("Use raw URL").clicked() {
+                    draft.parse_url();
+                    draft.reconcile = true;
+                    self.generation += 1;
+                }
+                if let Some(assembled) = &entry.assembled
+                    && ui
+                        .button("Use components")
+                        .on_hover_text(assembled)
+                        .clicked()
+                {
+                    draft.url = assembled.clone();
+                    draft.params.clone_from(&entry.draft.params);
+                    draft.reconcile = true;
+                    self.generation += 1;
+                }
+            });
+        }
         let (send, save, changed) = ui
             .push_id((&self.doc.path, id), |ui| {
                 editor(ui, draft, false, busy, Some(entry))

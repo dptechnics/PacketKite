@@ -230,26 +230,31 @@ def measure():
                         return row
             raise RuntimeError(("workers did not settle", log.read_bytes()[-200:] if log.exists() else None))
 
+        ownership = "--ownership" in sys.argv
+        if ownership:
+            (private / "disposable.flag").touch()
+            os.environ["KITE_SURFACE_TEST"] = "1"
         p = launch("packetkite", KITE_COUNTS="1")
         try:
             first = wait(p)
             time.sleep(1)
             assert dims(first) == (1280, 800), dims(first)
             profile = "--regions" in sys.argv
-            name = "regions" if profile else "stability"
+            name = "ownership" if ownership else "regions" if profile else "stability"
             with (out / f"{name}{trial}.csv").open("w", newline="") as stream:
                 writer = csv.writer(stream)
                 writer.writerow(["cycle", "phase", "private_ws", "private_bytes", "handles",
                                  "views", "documents", "watchers", "directories", "jobs",
                                  "cached_rows", "global_refs", "preview_bytes"] +
-                                (["allocations", "small_bytes", "large_bytes"] if profile else []))
+                                (["allocations", "small_bytes", "large_bytes"] if profile else []) +
+                                (["surface_state", "surface_type", "region_bytes", "gdi"] if ownership else []))
                 for cycle in range(1, 101):
                     command("--new-window")
                     command(files[0])
                     for loaded in (1, 0):
                         if not loaded:
                             close()
-                            time.sleep(0.18 if profile else 1)
+                            time.sleep(0.18 if profile and not ownership else 1)
                         else:
                             time.sleep(0.25)
                         counts = drained(loaded)
@@ -257,8 +262,17 @@ def measure():
                         assert k.GetProcessHandleCount(t.HANDLE(p._handle), c.byref(handles))
                         assert len(windows(p)) == loaded + 1 and first in windows(p)
                         assert all(dims(h) == (1280, 800) for h in windows(p))
+                        surface = []
+                        if ownership:
+                            # Only the disposable child's transient log contains an address.
+                            pointer = counts.pop()
+                            info = (c.c_uint64 * 6)()
+                            assert pointer and k.VirtualQueryEx(t.HANDLE(p._handle), c.c_void_p(pointer),
+                                                               c.byref(info), c.sizeof(info))
+                            surface = [info[4] & 0xffffffff, info[5] & 0xffffffff, info[3],
+                                       u.GetGuiResources(t.HANDLE(p._handle), 0)]
                         writer.writerow([cycle, "loaded" if loaded else "settled", *mem(p)[:2],
-                                         handles.value, *counts, *(private_regions(p) if profile else [])])
+                                         handles.value, *counts, *(private_regions(p) if profile else []), *surface])
                         stream.flush()
         finally:
             assert stop(p) == 0
@@ -350,7 +364,7 @@ def idle():
 if __name__ == "__main__":
     try:
         if "--stability" in sys.argv:
-            root = Path(".local/stability").resolve()
+            root = Path(".local/m2b" if "--m2b" in sys.argv else ".local/stability").resolve()
             measure()
         elif "--idle" in sys.argv:
             idle()

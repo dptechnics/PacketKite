@@ -22,7 +22,7 @@ impl<'de> Visitor<'de> for Unique {
 }
 
 pub(super) struct Node<'a> {
-    raw: &'a str,
+    pub raw: &'a str,
     pub span: Range<usize>,
     pub fields: BTreeMap<String, Self>,
     pub items: Vec<Self>,

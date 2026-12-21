@@ -155,6 +155,9 @@ impl Appearance {
         }));
     }
 
+    pub(super) fn ready(&self) -> bool {
+        self.loading.is_none()
+    }
     pub fn button(&mut self, ui: &mut Ui) {
         let button = ui
             .add(
