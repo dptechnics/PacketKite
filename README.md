@@ -1,6 +1,6 @@
 # PacketKite
 
-Native HTTP client for Windows, Linux and macOS. M2e body editor and response viewer review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
+Native HTTP client for Windows, Linux and macOS. M2e.1 editor and structured inspection review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
 
 ## Appearance
 
@@ -263,6 +263,30 @@ and 512 MiB total. Private responses keep a RAM preview only unless
 explicitly saved. Closing or replacing a result releases its temporary file.
 A restored session has only its retained preview. See [M2e limits and
 measurements](measurements/BODIES.md).
+
+### M2e.1 inspection and selection
+
+Choose **CBOR** on the response toolbar or **Tree** in the CBOR editor.
+Select **Split Hex** and drag the divider to adjust the panels. Select a
+row to highlight its full encoding. Choose **Header** or **Payload** on a
+string to narrow the selection. Choose a byte to reveal its enclosing
+node. Use **Tokens** for a linear CBOR listing. The request **Sequence**
+switch allows multiple items during inspection. Diagnostic input accepts
+comma-separated items and explicit indefinite containers. Encoding can
+change floating-point precision and integer widths.
+
+Use **Tree** for UTF-8 XML through 4 MiB or complete uncompressed JSON
+through 16 MiB.
+Find node label searches the compact XML or CBOR row labels. Response
+**Find** searches original retained bytes. F3 and Shift+F3 cycle matches
+with wraparound. Word mode uses byte boundaries and case folding is ASCII.
+Ctrl+F opens search. Use Shift-click to extend a byte selection, then
+**Save selected bytes** for ranges that exceed clipboard limits.
+The Hex clipboard limit is 256 KiB of input and Raw accepts 1 MiB.
+Large selections can include data outside the current page. Partial
+responses only allow saving explicitly selected retained bytes.
+
+See [M2e.1 measurements and open issues](measurements/BODIES_1.md).
 
 ## Manual smoke checklist
 

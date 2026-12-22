@@ -1,4 +1,83 @@
-# PacketKite through M2e
+# PacketKite through M2e.1
+
+## M2e.1 refinements
+
+These changes supersede the corresponding M2e limits below. See
+[ownership, lifecycle and measurements](measurements/BODIES_1.md).
+
+### Editor snapshots
+
+An editor remembers the Arc identifying its published version. Before
+drawing, it drops its identity reference and moves the contents out of
+a unique Arc. An unchanged frame restores the contents in place. A
+changed frame moves the body into a new shared snapshot. With another
+owner, the editor makes a working copy on first use and retains it until
+publication or invalidation. An outstanding save, sibling window or
+request therefore retains exactly the version it captured. An unopened
+serialized body is materialized by a worker and remains unmodified on
+disk until an edit. Deserialization moves raw strings out of metadata.
+The serde serializer borrows raw text while emitting the body map.
+
+Text undo records the common-prefix offset and just the removed and
+inserted UTF-8 ranges. Retention stops at 256 operations or 4 MiB.
+Page-local widget undo is cleared. Hex history holds 128 changes or
+1 MiB. Body replacement and external snapshot changes invalidate history.
+The view still uses contiguous strings. Length-changing edits can shift
+the suffix or reallocate, and explicit operations can still require
+a complete immutable input and separate output. Highlighting covers
+the current 16 KiB page. JSON validation can use borrowed RawValue
+without formatting. XML validation is separate from indentation.
+
+### Navigation and structured inspection
+
+A byte selection stores two absolute endpoints. Clipboard and export
+derive half-open ranges checked against the retained length. Raw pages
+map displayed scalar boundaries to original UTF-8 or UTF-16 offsets.
+Hex uses virtual rows and shared read-only and editable grid controls.
+Counted response search scans overlapping 64 KiB windows on a worker
+and retains only the first, last and desired hit. Each new job replaces
+the receiver and signals cancellation of the old one. Counts use
+non-overlapping hits, ASCII case folding and byte word boundaries.
+The search applies to retained entity bytes, including content encoding.
+
+CBOR and UTF-8 XML use a bounded preorder index of original spans.
+Each row has a parent, a subtree end, a header boundary and a compact
+label. Binary search followed by parent traversal finds the smallest
+containing span. A selection across roots has no single owner. The grid
+uses the same bytes. The request editor lends its buffer to the inspector
+during drawing and uses a transient snapshot for indexing. Break bytes
+belong to indefinite containers. Tree UI construction is virtualized,
+though the index itself is built up front with depth 64 and 65,536
+nodes maximum. XML syntax validation precedes fragment indexing.
+No DTD, external schema or entity retrieval is allowed. Content decoding
+changes the offset space. Save original always exports the retained
+encoded entity. Node export is disabled on encoded responses.
+
+Explicit JSON Tree can inspect complete uncompressed input up to
+16 MiB. It validates one source and expands levels on demand without
+a full owned JSON object graph. The 4 MiB cap remains for decoded
+structured data, XML and CBOR. Automatic view choice is unchanged.
+
+### Session ownership and response privacy
+
+Only previews referenced by the previous version 1 session manifest,
+with valid generated names, regular file type and expected length, are
+eligible for cleanup. Publication removes obsolete previews only after
+the new manifest succeeds. Clear removes known previews before deleting
+the manifest so a filesystem error can be retried. Unrecognized or
+unreferenced files are left alone. Local profile permissions remain
+part of the trust boundary. The manifest is separate from anonymous
+transfer spools. On Windows the latter use exclusive, delete-on-close
+handles. Direct downloads use named staging files in the chosen folder.
+A process crash may leave an unpublished named file. No directory-wide
+pattern sweep runs at startup.
+
+Login paths and sensitive query names affect privacy across redirects.
+Before starting a spool the worker checks the prefix including the frame
+crossing the preview boundary. This is bounded heuristic detection.
+Late secrets can still reach disk. File Digest replay remains blocked
+because reopening or rewinding does not establish immutable source
+identity and the sent bytes cannot safely be assumed reproducible.
 
 ## M2e payloads
 

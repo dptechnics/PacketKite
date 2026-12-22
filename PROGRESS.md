@@ -1,5 +1,26 @@
 # PacketKite handoff
 
+## M2e.1 review
+
+Remain on `feature/m2e-body-editors-response-viewers` with master at
+M2d. Started from `de201d2`. Changes cover session preview ownership
+and spool privacy (`d0e9ad7`), editable snapshot reuse, bounded history,
+counted response search and linked CBOR/XML inspection (`0d5443c`),
+plus regression and measurement tools (`6677831`).
+
+[Report, raw data and 25 release captures](measurements/BODIES_1.md).
+Windows passed 119 software, 118 Glow and 29 selected release tests.
+All 44 offline collections passed and three invalid controls failed.
+Direct 512 MiB and 1 GiB downloads passed byte verification.
+The 10 MiB JSON publication workload dropped from 84.12 to 63.01 MiB
+peak commit. The original combined workload still reached 95.41 MiB.
+The 40% goal remains unmet. Review dense syntax layout, slower 100 MiB
+transfers, first-launch latency, request text page selection, search
+coverage and outstanding manual and cross-platform checks. Stop here
+for review. M2f has not started.
+
+## Earlier M2e checkpoint
+
 Follow DESIGN.md §7. Stop for architectural and functional review on
 `feature/m2e-body-editors-response-viewers`. Local master was fast-forwarded
 from `e1759d5291d2e85574f2edf3308062b9faa832ca` to M2d at
