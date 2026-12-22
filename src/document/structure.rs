@@ -100,6 +100,9 @@ fn named(name: &str, draft: Option<&Draft>) -> Result<String> {
     let url: serde_json::Value = serde_json::from_str(&url::render("", d)?).map_err(err)?;
     let mut item =
         serde_json::json!({"name":name,"request":{"method":d.method,"url":url,"header":headers}});
+    if let Some(b) = &d.body {
+        item["request"]["body"] = b.value()?;
+    }
     if let Some(a) = &d.auth {
         item["request"]["auth"] = serde_json::from_str(&a.render(None)?).map_err(err)?
     }

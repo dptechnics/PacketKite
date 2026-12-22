@@ -13,7 +13,7 @@ fn binding(owner: &Path, role: &str, id: &str) -> Result<PathBuf, String> {
         .with_file_name("tls");
     Ok(root.join(vault::identity(owner, &format!("{role}-{id}"))))
 }
-fn path(owner: &Path, role: &str, id: &str) -> Result<PathBuf, String> {
+pub(super) fn path(owner: &Path, role: &str, id: &str) -> Result<PathBuf, String> {
     let location = binding(owner, role, id)?;
     let raw = std::fs::read(location)
         .map_err(|_| format!("Select {role} on this device for this collection"))?;
@@ -37,10 +37,36 @@ pub(super) fn save_binding(owner: &Path, role: &str, file: &Path) -> Result<Stri
         .filter(|p| p.is_absolute())
         .and_then(|d| file.strip_prefix(d).ok())
         .unwrap_or(file);
+    if role == "Upload" {
+        let stamp = stamp(file)?;
+        packetkite::catalog::write_settings(
+            &binding(owner, "UploadMeta", &id)?,
+            &serde_json::to_vec(&stamp).map_err(|_| "Cannot encode file metadata")?,
+        )
+        .map_err(|_| "Cannot record file selection")?;
+    }
     let bytes = serde_json::to_vec(relative).map_err(|_| "Unsupported filename encoding")?;
     packetkite::catalog::write_settings(&binding(owner, role, &id)?, &bytes)
         .map_err(|_| "Cannot save the local TLS file reference")?;
     Ok(id)
+}
+fn stamp(file: &Path) -> Result<(u64, std::time::SystemTime), String> {
+    let info = std::fs::metadata(file).map_err(|_| "Selected upload unavailable")?;
+    if !info.is_file() {
+        return Err("Select a regular file".into());
+    }
+    Ok((
+        info.len(),
+        info.modified().map_err(|_| "Upload time unavailable")?,
+    ))
+}
+pub(super) fn verify_upload(owner: &Path, id: &str, file: &Path) -> Result<(), String> {
+    let saved =
+        std::fs::read(binding(owner, "UploadMeta", id)?).map_err(|_| "Select the upload again")?;
+    if serde_json::to_vec(&stamp(file)?).map_err(|_| "Cannot inspect selected file")? != saved {
+        return Err("Upload changed since selection. Choose the file again.".into());
+    }
+    Ok(())
 }
 pub(super) fn files(owner: &Path, p: &Policy) -> Result<Files, String> {
     let mut files = Files::default();
@@ -67,6 +93,8 @@ pub(super) fn password_id(p: &Policy) -> String {
 
 #[derive(Default)]
 pub(super) struct Controls {
+    pub body: super::body_ui::Editor,
+    pub download: bool,
     pub owner: PathBuf,
     pub vault: Option<vault::Vault>,
     pick: Option<Job<Result<Option<Selection>, String>>>,

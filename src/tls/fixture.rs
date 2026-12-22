@@ -176,10 +176,37 @@ impl Lab {
                             let Ok(b) = io.read_u8().await else { return };
                             buf.push(b);
                         }
+                        let length = String::from_utf8_lossy(&buf)
+                            .lines()
+                            .find_map(|s| s.strip_prefix("content-length: "))
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or_default();
+                        if length > 65536 {
+                            return;
+                        }
+                        let mut data = vec![0; length];
+                        if io.read_exact(&mut data).await.is_err() {
+                            return;
+                        }
+                        let echo = buf.starts_with(b"POST /echo ");
                         seen.fetch_add(1, Ordering::Relaxed);
                         let body = format!(
                             "{{\n  \"gateway\": \"loopback\",\n  \"client_certificate\": {client}\n}}"
                         );
+                        if echo {
+                            if io
+                                .write_all(
+                                    format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n")
+                                        .as_bytes(),
+                                )
+                                .await
+                                .is_err()
+                                || io.write_all(&data).await.is_err()
+                            {
+                                return;
+                            }
+                            continue;
+                        }
                         let response = if let Some(location) = &redirect {
                             format!(
                                 "HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n"

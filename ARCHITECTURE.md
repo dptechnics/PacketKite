@@ -1,4 +1,117 @@
-# PacketKite through M2d
+# PacketKite through M2e
+
+## M2e payloads
+
+### Source and dispatch
+
+`request::Draft` owns an optional reference-counted `body::Body`.
+Absence differs from a zero-length entity. File-backed collections keep
+a serialized source fragment per request with a body. This duplicates
+that fragment in the index but delays interpreting body metadata and
+Base64 until editing, sending or extracting. Per-view editor state stays
+outside the shared collection. An edit publishes a new immutable template.
+The collection writer patches just the affected request members and
+performs its normal external-change checks, including during Send.
+Unknown object fields and row descriptions travel with the corresponding
+template or row. An explicit incompatible mode replacement discards the
+old body after confirmation.
+
+`access::Pending` snapshots the unresolved draft at Send. A worker
+materializes the body and discovers protected variables. Substitution
+runs again with answers only for the outbound copy. Text, GraphQL and
+enabled textual form fields participate. File paths and binary bytes
+never undergo substitution. Raw JSON can be intentionally invalid.
+GraphQL variables must form an object for envelope construction.
+Explicit Content-Type wins except that multipart requires an automatic
+boundary. Conflicting framing headers remain rejected. The transport
+sets the actual length after encoding and inspecting authorized files.
+
+Hyper uses the existing HTTP/1.1 and HTTP/2 connectors, TLS observation,
+cookie and authentication code. An immutable Bytes owner shares raw or
+embedded bytes. A prepared form or GraphQL envelope occupies an encoded
+buffer. Digest can reuse these exact bytes. Streamed files are one-shot.
+A redirect with a body or a Digest challenge requiring file replay stops
+with a diagnostic. No unapproved destination receives the entity.
+
+### Upload trust
+
+Native selection creates an opaque identifier scoped by resolved
+collection path and upload role. Local settings contain the chosen
+relative or absolute path and selection metadata. Imported src strings
+are inert. Approval lists the local paths and the effective origin.
+The worker checks size and modification time after approval, then opens
+up to 64 regular files for streaming. File contents are read in 64 KiB
+chunks. A short read aborts. Metadata checks cannot detect a change that
+preserves both size and modification time or prevent concurrent writes.
+Choose a stable file and check the approval dialog. Save As or relocation
+can require reselection. Local profile permissions remain a trust boundary.
+
+Hex and CBOR use the §2.29 embedded extension. Export for Postman stages
+separate binaries in an empty chosen directory and rewrites corresponding
+file references in a copy. Existing files are never replaced. A late
+publish failure can leave completed extracted files. This is separate
+from saving the original collection.
+
+### Response ownership
+
+The current reply owns its bounded preview and optional anonymous
+temporary file. The first 1 KiB of a received frame can appear during
+transfer. Progress counters are read during active transfers only.
+The shared RAM preview budget is 8 MiB with a 512 KiB per-reply ceiling.
+Once an ordinary response crosses the preview limit the worker writes the
+prefix once and streams the remainder. Automatic storage stops at
+256 MiB per body or 512 MiB per process. Failing storage leaves a
+clearly partial preview. The wire is still drained when possible.
+The last handle releases storage and quota. Session restoration uses
+the existing preview mechanism and never serializes a scratch file path.
+Explicit Send and Save stages beside a chosen new destination and
+publishes only on successful completion. It does not retain a second
+full spool. Explicit exports can contain sensitive data.
+
+Protected requests, local identities, file uploads, runtime credentials,
+sensitive headers and recognized login exchanges suppress automatic
+disk spooling. Response marker detection is heuristic and limited to
+the preview. Arbitrary server output can still contain secrets.
+Session omission follows M2c. UI copies or user-initiated exports are
+outside automatic redaction. Source templates can contain literal data.
+
+### Views and limits
+
+A viewer reads the same reply through bounded windows. Raw and Hex
+use 16 KiB pages. The shared byte grid virtualizes visible rows,
+maintains byte selections and supports bounded edit history in request
+mode. Response mode has no mutation interface. Text edits use egui
+on the active UTF-8 page. A changed large template still requires a
+complete snapshot. Temporary drafts use the existing 16 MiB session
+manifest limit and collections retain the 32 MiB source limit.
+
+Auto selects structured views only for complete inputs through 256 KiB.
+Explicit structured response views require complete data up to 4 MiB.
+Workers decode gzip, zlib-wrapped deflate and Brotli with a 4 MiB
+output limit. Raw and Hex preserve the encoded entity. Text supports
+UTF-8 and UTF-16 BOMs, plus manual byte order. Invalid text remains
+accessible as bytes. HTML and SVG are source only.
+
+JSON formatting validates lexical input while retaining duplicate keys,
+number spelling, escapes and order. The tree records source spans and
+JSON Pointers, expands one level at a time, and virtualizes rows.
+The first level runs on a worker. Further explicit expansion uses the
+bounded in-memory source. Limits are 4,096 children per level and 8,192
+visible nodes. XML rejects DTDs and entity declarations, limits nesting
+to 64 and preserves mixed content. CBOR uses minicbor tokens with
+offsets and a bounded stack. Definite lengths never control allocation.
+Diagnostic input is a subset with explicit encoding. Inspection never
+normalizes the bytes. Raster decoding checks dimensions and pixel count
+and limits decoder allocations. Inactive tabs release prepared views
+when no job is running.
+
+Search scans original bytes in 64 KiB windows with overlap and retains
+one match. Case folding is ASCII. Abort signals stop searches, formatting
+loops and export between blocks. Some library operations run to completion
+on workers after cancellation. Body data, byte interpretation, search and
+decoder interfaces require no alternative network stack. Future socket
+messages can reuse the byte, text and structured data helpers independently
+of the HTTP-specific request framing and reply owner.
 
 ## M2d TLS
 

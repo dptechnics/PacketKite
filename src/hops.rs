@@ -6,7 +6,15 @@ use url::Url;
 type Hop = (Response<Incoming>, Option<Tls>, Driver, bool);
 pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String> {
     let Plan(mut template, opts) = plan;
+    let mut entity = crate::body::wire::Entity::prepare(
+        opts.body.as_ref(),
+        template.headers_mut(),
+        &opts.paths,
+        opts.progress.clone(),
+    )
+    .await?;
     let mut private = opts.protected
+        || !opts.paths.is_empty()
         || template.headers().keys().any(|k| {
             matches!(
                 k.as_str(),
@@ -66,20 +74,26 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
             .path_and_query()
             .map_or("/", |v| v.as_str())
             .to_owned();
-        let (response, tls, driver) =
-            connect(Plan(req, Default::default()), roots.clone(), &opts.tls)
-                .await
-                .map_err(|e| {
-                    if private && !e.starts_with("TLS ·") {
-                        if e.contains("DNS") {
-                            "DNS or connection failed".to_owned()
-                        } else {
-                            "Protected HTTP exchange failed".to_owned()
-                        }
-                    } else {
-                        e
-                    }
-                })?;
+        let (response, tls, driver) = connect(
+            {
+                let body = entity.take()?;
+                req.map(|_| body)
+            },
+            roots.clone(),
+            &opts.tls,
+        )
+        .await
+        .map_err(|e| {
+            if private && !e.starts_with("TLS ·") {
+                if e.contains("DNS") {
+                    "DNS or connection failed".to_owned()
+                } else {
+                    "Protected HTTP exchange failed".to_owned()
+                }
+            } else {
+                e
+            }
+        })?;
         let headers = response.headers();
         if headers.contains_key(header::SET_COOKIE) {
             private = true;
@@ -112,7 +126,12 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
                 user.as_str(),
                 password.as_str(),
                 uri,
-                Some(&b""[..]),
+                Some(
+                    entity
+                        .replay
+                        .as_deref()
+                        .ok_or("File upload cannot automatically replay a Digest challenge")?,
+                ),
                 template.method().as_str().into(),
             );
             let answer = prompt
@@ -130,6 +149,9 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
             && matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308)
             && let Some(location) = headers.get(header::LOCATION)
         {
+            if opts.body.is_some() {
+                return Err("Redirect paused. Review before resending a body.".into());
+            }
             if redirects == 5 {
                 return Err("Stopped after five redirects".into());
             }

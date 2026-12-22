@@ -103,13 +103,13 @@ fn duplicate_keys_and_unsupported_schema_rejected() {
     }
 }
 #[test]
-fn unsupported_body_and_variable_never_send_as_empty() {
+fn embedded_cbor_is_supported_and_unresolved_url_is_blocked() {
     let (_temp, doc) = fixture();
     fs::write(&doc.path, include_str!("../fixtures/postman/cbor.json")).unwrap();
     assert!(
         Document::open(&doc.path).unwrap().entries[0]
             .blocked
-            .is_some()
+            .is_none()
     );
     fs::write(&doc.path, include_str!("../fixtures/postman/mixed.json")).unwrap();
     assert!(

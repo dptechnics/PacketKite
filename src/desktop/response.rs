@@ -14,6 +14,30 @@ impl Tab {
         );
         rule(ui, bar);
         let Some(reply) = &self.reply else {
+            if self.active.is_some()
+                && let Some(data) = self.progress.3.get()
+            {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(100));
+                ui.weak(format!(
+                    "Receiving · {} B · first bytes · Esc to cancel",
+                    self.progress.2.load(std::sync::atomic::Ordering::Relaxed)
+                ));
+                ScrollArea::both().show(ui, |ui| {
+                    if let Ok(s) = std::str::from_utf8(data)
+                        && !s.contains('\0')
+                    {
+                        ui.monospace(s);
+                    } else {
+                        for row in data.chunks(16) {
+                            ui.monospace(
+                                row.iter().map(|b| format!("{b:02X} ")).collect::<String>(),
+                            );
+                        }
+                    }
+                });
+                return;
+            }
             let area = ui.available_rect_before_wrap();
             let ctr = area.center();
             if area.height() > 100. {
@@ -34,7 +58,25 @@ impl Tab {
                 c.ink,
             );
             let hint = if waiting {
-                "Press Esc to cancel.".into()
+                {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(100));
+                    let received = self.progress.2.load(std::sync::atomic::Ordering::Relaxed);
+                    let total = self.progress.1.load(std::sync::atomic::Ordering::Relaxed);
+                    if received > 0 {
+                        format!("Received {received} B · Esc to cancel")
+                    } else if total > 0 {
+                        ui.ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(100));
+                        format!(
+                            "Upload {} / {} B · Esc to cancel",
+                            self.progress.0.load(std::sync::atomic::Ordering::Relaxed),
+                            total
+                        )
+                    } else {
+                        "Press Esc to cancel.".into()
+                    }
+                }
             } else {
                 format!("Enter a URL and press {SEND_KEY} to send.")
             };
@@ -122,6 +164,15 @@ impl Tab {
         if let Some(error) = &r.interrupted {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
+        if r.invalid_json {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Outgoing JSON was invalid after substitution · sent as entered",
+            );
+        }
+        if r.saved {
+            ui.weak("Saved original response to the selected file");
+        }
         if r.omitted {
             ui.weak("Previous result · Headers and body omitted for privacy");
             return;
@@ -147,7 +198,7 @@ impl Tab {
                     self.page = 0;
                 }
             }
-            if r.bytes > r.preview.len() as u64 {
+            if r.bytes > r.retained() {
                 if r.preview.len() == super::transport::PREVIEW {
                     ui.colored_label(c.muted, "Partial preview · first 512 KiB");
                 } else {
@@ -160,6 +211,10 @@ impl Tab {
         });
         if self.inspector.open {
             self.inspector.show(ui, r.history.as_ref());
+            return;
+        }
+        if !self.headers {
+            self.viewer.show(ui, r);
             return;
         }
         let bytes = if self.headers {

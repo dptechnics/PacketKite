@@ -15,6 +15,8 @@ use style::{PAD, colors, heading};
 use tokio::task::JoinHandle;
 
 mod auth_ui;
+mod body_ui;
+mod bytes_ui;
 mod collection;
 #[cfg(feature = "review")]
 mod exercise;
@@ -22,6 +24,7 @@ mod inspector;
 #[cfg(feature = "review")]
 pub mod review;
 mod tls_ui;
+mod viewer;
 use collection::Collection;
 use packetkite::document::Document;
 
@@ -90,6 +93,8 @@ fn done<T>(job: &mut Option<Job<T>>) -> Option<T> {
 
 #[derive(Default)]
 struct Tab {
+    viewer: viewer::Viewer,
+    progress: packetkite::body::wire::Progress,
     tls_controls: tls_ui::Controls,
     inspector: inspector::Inspector,
     pool: transport::Pool,
@@ -121,6 +126,7 @@ impl Tab {
         }
     }
     fn dispatch(&mut self, ctx: &Context, mut target: Option<(&mut Collection, usize)>) {
+        self.viewer = Default::default();
         self.inspector = Default::default();
         self.previous = None;
         self.reading = None;
@@ -129,7 +135,7 @@ impl Tab {
         self.headers = false;
         let plan = match target.as_mut() {
             Some((f, id)) => f.plan(*id, self.skip_scripts),
-            None => packetkite::access::Operation::prepare(&self.draft, &Default::default(), &[]),
+            None => packetkite::access::Pending::capture(&self.draft, &Default::default(), &[]),
         };
         match plan {
             Ok(plan) => {
@@ -138,7 +144,10 @@ impl Tab {
                     f.save(ctx)
                 }
             }
-            Err(e) => self.reply = Some(Err(e)),
+            Err(e) => {
+                self.tls_controls.download = false;
+                self.reply = Some(Err(e))
+            }
         }
     }
     fn editor(
@@ -363,8 +372,12 @@ impl Desktop {
         store.views.insert(self.id, binding);
     }
     fn poll(&mut self, ctx: &Context) {
-        for tab in &mut self.tabs {
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            if i != self.current {
+                tab.viewer.inactive()
+            }
             if let Some(reply) = done(&mut tab.active) {
+                tab.progress = Default::default();
                 tab.reply = Some(reply.map(std::sync::Arc::new))
             }
         }

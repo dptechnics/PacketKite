@@ -52,6 +52,7 @@ pub(super) struct PanelState {
     tls: super::tls_ui::Controls,
     pub page: u8,
     pub at: Vec<usize>,
+    export: Option<Job<Result<(), String>>>,
     forget: Option<Job<Result<(), String>>>,
     notice: String,
 }
@@ -75,6 +76,11 @@ impl PanelState {
             self.notice = result
                 .err()
                 .unwrap_or_else(|| "Remembered value removed".into())
+        }
+        if let Some(result) = done(&mut self.export) {
+            self.notice = result.err().unwrap_or_else(|| {
+                "Exported collection and payloads. Recipients may need to relink files.".into()
+            })
         }
         let before = file.generation;
         let mut save = false;
@@ -165,7 +171,15 @@ impl PanelState {
                     changed = cookies(ui, &mut jar)
                 }
             }
-            _ => rename = show(ui, path, file, &store.global, local),
+            _ => {rename = show(ui, path, file, &store.global, local);
+if ui.add_enabled(self.export.is_none(),Button::new("Export for Postman…")).on_hover_text("Create a separate collection and extract embedded payloads. Choose an empty directory.").clicked(){
+ let doc=file.doc.clone();let edits=file.edits.clone();
+ self.export=Some(Job::blocking(&ctx,move||{
+ let dir=rfd::FileDialog::new().set_title("Choose an empty export folder").pick_folder().ok_or("Export cancelled")?;
+ doc.export_postman(&edits,&dir)
+ }))
+}
+},
         });
         if let Some(name) = forget {
             let vault = file.vault.clone();

@@ -277,12 +277,17 @@ impl Tab {
         Modal::new(Id::unique("protected values")).show(ctx, |ui| {
             ui.set_width(452.);
             ui.heading(if p.authorization.is_some() {
-                "Approve TLS settings for this send"
+                "Approve local files or TLS for this send"
             } else {
                 "Ask on use"
             });
             if let Some(text) = &p.authorization {
-                ui.colored_label(ui.visuals().warn_fg_color, text);
+                ScrollArea::vertical()
+                    .id_salt("approvals")
+                    .max_height(225.)
+                    .show(ui, |ui| {
+                        ui.colored_label(ui.visuals().warn_fg_color, text);
+                    });
             }
             ui.label(heading(&p.collection));
             ui.weak(format!("Sending to {}", p.origin));
@@ -345,7 +350,12 @@ impl Tab {
         }
         true
     }
-    pub(super) fn start_access(&mut self, ctx: &Context, op: Operation, f: Option<&Collection>) {
+    pub(super) fn start_access(
+        &mut self,
+        ctx: &Context,
+        op: packetkite::access::Pending,
+        f: Option<&Collection>,
+    ) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.inbox = Some(rx);
         let (vault, jar, path, name, pool) = if let Some(f) = f {
@@ -369,18 +379,55 @@ impl Tab {
             )
         };
         let trace = self.inspector.trace.clone();
+        self.progress = Default::default();
+        let progress = self.progress.clone();
+        let download = std::mem::take(&mut self.tls_controls.download);
         let ui = ctx.clone();
         self.active = Some(Job::spawn(ctx, async move {
-            let mut op = op;
+            let mut op = tokio::task::spawn_blocking(move || op.prepare())
+                .await
+                .map_err(|_| "Cannot prepare request body")??;
+            let destination = if download {
+                Some(
+                    tokio::task::spawn_blocking(|| {
+                        rfd::FileDialog::new()
+                            .set_title("Send and save original response · choose a new file")
+                            .set_file_name("response.bin")
+                            .save_file()
+                    })
+                    .await
+                    .map_err(|_| "File chooser unavailable")?
+                    .ok_or("Cancelled")?,
+                )
+            } else {
+                None
+            };
             let mut files = packetkite::tls::Files::default();
             let origin = op.origin.clone();
-            if op.tls.restricted() {
+            let tokens = op.upload_tokens();
+            if tokens.len() > 64 {
+                return Err("Select at most 64 files".into());
+            }
+            let mut uploads = vec![];
+            if op.tls.restricted() || !tokens.is_empty() {
                 let owner = path.clone();
                 let policy = op.tls.clone();
                 files = tokio::task::spawn_blocking(move || tls_ui::files(&owner, &policy))
                     .await
                     .map_err(|_| "Local TLS bindings unavailable")??;
-                let mut lines = vec![];
+                let owner = path.clone();
+                let ids = tokens.clone();
+                uploads = tokio::task::spawn_blocking(move || {
+                    ids.iter()
+                        .map(|t| tls_ui::path(&owner, "Upload", t))
+                        .collect::<Result<Vec<_>, String>>()
+                })
+                .await
+                .map_err(|_| "Upload references unavailable")??;
+                let mut lines: Vec<String> = uploads
+                    .iter()
+                    .map(|p| format!("Upload · {}", p.display()))
+                    .collect();
                 if let Some(w) = op.tls.insecure() {
                     lines.push(w.to_string())
                 }
@@ -405,6 +452,17 @@ impl Tab {
                 .map_err(|_| "Cancelled")?;
                 ui.request_repaint();
                 recv.await.map_err(|_| "Cancelled")?;
+                if !uploads.is_empty() {
+                    let owner = path.clone();
+                    uploads = tokio::task::spawn_blocking(move || {
+                        for (token, file) in tokens.iter().zip(&uploads) {
+                            tls_ui::verify_upload(&owner, token, file)?
+                        }
+                        Ok::<_, String>(uploads)
+                    })
+                    .await
+                    .map_err(|_| "Cannot inspect upload")??;
+                }
             }
             let password = op.tls.client_auth() && op.tls.password == Some(true);
             let id = tls_ui::password_id(&op.tls);
@@ -416,6 +474,10 @@ impl Tab {
                 files.password = answers.remove(&id).map(zeroize::Zeroizing::new);
             }
             let mut plan = op.finish(&answers, jar)?;
+            if let Some(path) = destination {
+                plan.save_to(path)
+            }
+            plan.uploads(uploads, progress);
             plan.bind_tls(origin, files, trace, Some(pool));
             transport::send(plan).await
         }));

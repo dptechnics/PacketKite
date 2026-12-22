@@ -556,3 +556,36 @@ async fn sec1_rsa_and_invalid_client_chain() {
             .contains("expired")
     );
 }
+#[tokio::test]
+async fn body_echo_on_reused_https_and_mutual_tls() {
+    for client in [false, true] {
+        let lab = Lab::start(Scenario {
+            client,
+            ..Default::default()
+        })
+        .await;
+        let pool = Pool::default();
+        for bytes in [vec![0, 255, 1], vec![2; 32768]] {
+            let draft = Draft {
+                method: "POST".into(),
+                url: format!("{}/echo", lab.origin),
+                body: Some(std::sync::Arc::new(packetkite::body::Body {
+                    mode: packetkite::body::Mode::Hex,
+                    bytes: bytes.clone(),
+                    ..Default::default()
+                })),
+                tls: Some(Box::new(settings(client))),
+                ..Default::default()
+            };
+            let mut plan = draft.plan().unwrap();
+            plan.bind_tls(
+                lab.origin.clone(),
+                files(&lab),
+                Trace::default(),
+                Some(pool.clone()),
+            );
+            assert_eq!(transport::send(plan).await.unwrap().preview, bytes)
+        }
+        assert_eq!(lab.sockets.load(Ordering::Relaxed), 1)
+    }
+}

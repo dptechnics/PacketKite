@@ -632,6 +632,9 @@ impl Probe {
         if self.scene == "seed" {
             return;
         }
+        if self.scene.starts_with("body-") && !self.body_scene(ctx) {
+            return;
+        }
         if self.scene.ends_with("-tls") && !self.tls_scene(ctx) {
             return;
         }
@@ -898,6 +901,203 @@ impl Probe {
         }
         if let Some(t) = self.panel_start.take() {
             std::fs::write("panel-us.txt", t.elapsed().as_micros().to_string()).unwrap();
+        }
+        true
+    }
+}
+
+impl Probe {
+    fn body_scene(&mut self, ctx: &egui::Context) -> bool {
+        use packetkite::{
+            body::{Body, Field, Mode},
+            request::Draft,
+        };
+        let scene = self.scene.trim_start_matches("body-");
+        let tab = &mut self.app.tabs[self.app.current];
+        if self.steps == 0 {
+            let json = r#"{
+  "station": "Brussels",
+  "sensor": { "id": "TH-04", "online": true },
+  "readings": [21.5, 21.8, 22.1],
+  "unit": "°C"
+}"#;
+            let xml = r#"<?xml version="1.0"?>
+<device xmlns="urn:packetkite:sensors" id="TH-04">
+  <reading unit="C">21.5</reading>
+  <state>online</state>
+</device>"#;
+            let cbor = vec![0xa3, 1, 0x19, 12, 228, 2, 249, 77, 160, 3, 67, 0, 255, 128];
+            let binary = b"PacketKite telemetry\0\x01\x02\x03\xff\x80\x7f\x10".repeat(12);
+            let mut b = Body {
+                mode: Mode::Json,
+                text: json.into(),
+                ..Default::default()
+            };
+            match scene {
+                "error" => {
+                    b.text = b.text.replace("21.8", "21.8,");
+                    tab.tls_controls.body.message =
+                        packetkite::body::data::json(&b.text, false, &Default::default())
+                            .unwrap_err()
+                }
+                "xml" => {
+                    b.mode = Mode::Xml;
+                    b.text = xml.into()
+                }
+                "text" => {
+                    b.mode = Mode::Text;
+                    b.text="station,device,temperature,unit\nBrussels,TH-04,21.5,C\nGhent,TH-12,22.0,C\nLeuven,TH-09,20.8,C".into()
+                }
+                "form" | "multipart" | "file" => {
+                    b = Body {
+                        mode: match scene {
+                            "file" => Mode::File,
+                            "multipart" => Mode::Multipart,
+                            _ => Mode::Form,
+                        },
+                        ..Default::default()
+                    };
+                    if scene != "file" {
+                        for (k, v) in [
+                            ("device", "TH-04"),
+                            ("tag", "room & air"),
+                            ("tag", "temperature"),
+                        ] {
+                            b.rows.push(Field {
+                                key: k.into(),
+                                value: v.into(),
+                                ..Default::default()
+                            })
+                        }
+                    }
+                    if scene != "form" {
+                        let path = std::env::current_dir().unwrap().join("telemetry.bin");
+                        std::fs::write(&path, &binary).unwrap();
+                        let token =
+                            super::tls_ui::save_binding(std::path::Path::new(""), "Upload", &path)
+                                .unwrap();
+                        tab.tls_controls
+                            .body
+                            .labels
+                            .insert(token.clone(), format!("telemetry.bin · {} B", binary.len()));
+                        b.rows.push(Field {
+                            file: true,
+                            key: "sample".into(),
+                            token,
+                            mime: "application/octet-stream".into(),
+                            ..Default::default()
+                        });
+                    }
+                }
+                "hex" | "inspector" | "cbor" => {
+                    b = Body {
+                        mode: if scene == "cbor" {
+                            Mode::Cbor
+                        } else {
+                            Mode::Hex
+                        },
+                        bytes: if scene == "cbor" {
+                            cbor.clone()
+                        } else {
+                            binary.clone()
+                        },
+                        ..Default::default()
+                    };
+                }
+                "graphql" => {
+                    b.mode = Mode::Graphql;
+                    b.operation = "Station".into();
+                    b.variables = r#"{"id":"TH-04"}"#.into();
+                    b.text="query Station($id: ID!) {\n  device(id: $id) {\n    name\n    temperature\n    humidity\n  }\n}".into()
+                }
+                _ => {}
+            }
+            let (mime, payload) = match scene {
+                "xml-view" => ("application/xml", xml.as_bytes().to_vec()),
+                "binary" => ("application/octet-stream", binary),
+                "large" => ("application/octet-stream", vec![0x41; 100 << 20]),
+                "raw" => (
+                    "text/plain",
+                    b"Temperature log\n08:00   21.5 C\n08:15   21.8 C\n08:30   22.1 C\n".to_vec(),
+                ),
+                "cbor-view" => ("application/cbor", cbor),
+                "image" => {
+                    let image = image::RgbImage::from_fn(420, 180, |x, y| {
+                        let v = 90. + (x as f32 * 0.04).sin() * 44.;
+                        if (v - y as f32).abs() < 2. {
+                            image::Rgb([14u8, 141, 129])
+                        } else if x % 30 == 0 || y % 30 == 0 {
+                            image::Rgb([199, 217, 225])
+                        } else {
+                            image::Rgb([240, 247, 251])
+                        }
+                    });
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+                    ("image/png", out.into_inner())
+                }
+                _ => ("application/json", json.as_bytes().to_vec()),
+            };
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = l.local_addr().unwrap();
+            std::thread::spawn(move || {
+                let (mut s, _) = l.accept().unwrap();
+                let mut head = vec![];
+                while !head.ends_with(b"\r\n\r\n") {
+                    let mut c = [0];
+                    s.read_exact(&mut c).unwrap();
+                    head.push(c[0])
+                }
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n",
+                    payload.len()
+                )
+                .unwrap();
+                s.write_all(&payload).unwrap();
+            });
+            let url = format!("http://{address}/sensors/TH-04");
+            tab.draft = Draft {
+                method: "POST".into(),
+                url: url.clone(),
+                body: Some(std::sync::Arc::new(b)),
+                ..Default::default()
+            };
+            let plan = Draft {
+                url,
+                ..Default::default()
+            }
+            .plan()
+            .unwrap();
+            tab.active = Some(super::Job::spawn(ctx, packetkite::transport::send(plan)));
+            tab.viewer.mode = match scene {
+                "tree" => 4,
+                "search" => 2,
+                _ => 0,
+            };
+            if scene == "search" {
+                tab.viewer.search = true;
+                tab.viewer.key = "Brussels".into();
+                tab.viewer.review_hit(16, 8);
+            }
+            self.steps = 1;
+            ctx.request_repaint();
+            return false;
+        }
+        if scene == "cbor" {
+            tab.tls_controls.body.kind = 7;
+            tab.tls_controls.body.compose = "{1: 3300, 2: 22.5, 3: h'00ff80'}".into();
+        }
+        if scene == "inspector" {
+            tab.tls_controls.body.grid.show = true
+        }
+        if !matches!(tab.reply, Some(Ok(_))) {
+            ctx.request_repaint_after(Duration::from_millis(40));
+            return false;
+        }
+        if self.steps == 1 {
+            self.start = Instant::now();
+            self.steps += 1
         }
         true
     }

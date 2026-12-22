@@ -96,7 +96,15 @@ pub(super) fn editor(
             })
             .stroke(Stroke::NONE),
     );
+    let mut download = false;
     if !busy {
+        send.context_menu(|ui| {
+            if ui.button("Send and save original…").clicked() {
+                download = true;
+                controls.download = true;
+                ui.close()
+            }
+        });
         plane(
             ui.painter(),
             send_rect.left_center() + vec2(27., 0.),
@@ -185,7 +193,12 @@ pub(super) fn editor(
     bar.selectable_value(&mut page, 1, format!("Parameters  {}", draft.params.len()));
     bar.selectable_value(&mut page, 0, format!("Headers  {}", draft.headers.len()));
     bar.selectable_value(&mut page, 2, "Authorization");
+    bar.selectable_value(&mut page, 4, "Body");
     bar.selectable_value(&mut page, 3, "TLS");
+    #[cfg(feature = "review")]
+    if std::env::var("KITE_SCENE").is_ok_and(|s| s.starts_with("body-")) {
+        page = 4
+    }
     #[cfg(feature = "review")]
     if matches!(
         std::env::var("KITE_SCENE").as_deref(),
@@ -222,7 +235,9 @@ pub(super) fn editor(
         ui.colored_label(ui.visuals().error_fg_color, w);
     }
     super::auth_ui::hints(ui, draft, profile, at);
-    if page == 3 {
+    if page == 4 {
+        changed |= controls.body.show(ui, draft, &controls.owner);
+    } else if page == 3 {
         ScrollArea::vertical()
             .id_salt("request-tls")
             .show(ui, |ui| {
@@ -256,8 +271,14 @@ pub(super) fn editor(
             });
     }
     (
-        send.on_hover_text(if busy { "Esc" } else { SEND_KEY })
-            .clicked(),
+        download
+            || send
+                .on_hover_text(if busy {
+                    "Esc".to_owned()
+                } else {
+                    format!("{SEND_KEY} · Right-click to send and save")
+                })
+                .clicked(),
         save_clicked,
         changed,
     )

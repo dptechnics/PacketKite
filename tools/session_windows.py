@@ -9,12 +9,13 @@ import sys
 import time
 import workspace_windows as win
 
-tls = "--tls" in sys.argv
+bodies = "--bodies" in sys.argv
+tls = "--tls" in sys.argv or bodies
 access = tls or "--access" in sys.argv
-out = Path("measurements/tls" if tls else "measurements/access" if access else "measurements/session")
+out = Path("measurements/bodies" if bodies else "measurements/tls" if tls else "measurements/access" if access else "measurements/session")
 out.mkdir(parents=True, exist_ok=True)
 prod = win.root
-review = Path(".local/m2d" if tls else ".local/m2c" if access else ".local/m2b").resolve()
+review = Path(".local/m2e" if bodies else ".local/m2d" if tls else ".local/m2c" if access else ".local/m2b").resolve()
 base = win.private
 (base / "disposable.flag").touch()
 (base / ".local").mkdir()
@@ -88,11 +89,16 @@ def setup(data, count=0, size=0, scene=""):
         if tls and scene != "stacked":
             doc["current"] = 1 if scene in ("collection-tls","custom-tls","client-tls") else 2 if scene in ("inherit-tls","override-tls","warning-tls") else 0
             doc["layout"]["ratios"][0] = .72 if scene in ("inherit-tls","override-tls","warning-tls") else .33
-            if scene == "small-tls":
+            if bodies:
+                doc["layout"].update(hidden=True,side=scene=="body-side")
+                doc["layout"]["ratios"]=[.38 if scene in ("body-pretty","body-tree","body-xml-view","body-raw","body-binary","body-cbor-view","body-image","body-search","body-large") else .61,.5]
+                if scene=="body-wide":
+                    doc["layout"].update(size=[1600,950])
+            if scene in ("small-tls","body-small"):
                 doc["layout"].update(size=[1024,700],hidden=True)
         doc["tabs"].append(copy.deepcopy(doc["tabs"][0]))
         doc["tabs"][-1]["kind"]["Temporary"].update(method="GET", url="http://127.0.0.1:18080/status")
-        (profile / "appearance").write_text("Dark" if scene in ("dark","access-dark","dark-tls") else "Light")
+        (profile / "appearance").write_text("Dark" if scene in ("dark","access-dark","dark-tls","body-dark") else "Light")
     else:
         doc["expanded"] = []
         doc["current"] = 0
@@ -134,6 +140,8 @@ def capture(data):
         scenes = ("collection-tls","custom-tls","client-tls","password-tls","inherit-tls",
                   "override-tls","https-tls","connection-tls","chain-tls","detail-tls",
                   "mtls-tls","hybrid-tls","failure-tls","warning-tls","dark-tls","small-tls")
+    if bodies:
+        scenes = ["body-"+s for s in "json error xml text form multipart file hex inspector graphql cbor pretty tree xml-view raw binary cbor-view image search large side dark small wide".split()]
     panel_times = []
     for scene in scenes:
         setup(data, size=0 if access else 1, scene=scene)

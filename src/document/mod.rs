@@ -185,12 +185,14 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
     let policy = policy.inherit(req);
     let mut blocked = if policy.options {
         Some("Unsupported protocol options")
-    } else if req.get("body").is_some_and(|b| !b.null() && b.enabled()) {
-        Some("Request bodies are unsupported in this build")
     } else {
         None
     };
     let mut draft = Draft {
+        body: req
+            .get("body")
+            .filter(|b| !b.null())
+            .map(|b| std::sync::Arc::new(crate::body::Body::source(b.raw))),
         tls: profile::read_tls(req),
         ..Default::default()
     };
@@ -364,7 +366,8 @@ impl Document {
         }
         for (&id, draft) in edits.iter() {
             let e = self.entries.get(id).ok_or("Invalid request index")?;
-            if draft.tls != e.draft.tls
+            if draft.body != e.draft.body
+                || draft.tls != e.draft.tls
                 || draft.auth != e.draft.auth
                 || draft.bypass != e.draft.bypass
                 || draft.redirects != e.draft.redirects
@@ -387,6 +390,12 @@ impl Document {
                         patches.push((pos..pos, format!("\"{key}\":{val},")))
                     }
                 };
+                if draft.body != e.draft.body {
+                    replace(
+                        "body",
+                        serde_json::to_string(&draft.body).map_err(|e| e.to_string())?,
+                    );
+                }
                 if draft.tls != e.draft.tls {
                     let ext = node.get("packetkite");
                     if ext.is_some_and(|n| n.get("version").is_none_or(|v| v.raw != "1")) {
@@ -510,6 +519,56 @@ impl Document {
         Self::parse(&self.path, output).map(Some)
     }
 
+    /// Extract only embedded bodies. Ordinary entries retain their original bytes.
+    pub fn export_postman(&self, edits: &Edits, dir: &std::path::Path) -> Result<(), String> {
+        use std::io::Write;
+        if dir.read_dir().map_err(|e| e.to_string())?.next().is_some() {
+            return Err("Choose an empty folder".into());
+        }
+        let snapshot = self.patched(edits)?;
+        let doc = snapshot.as_ref().unwrap_or(self);
+        let mut output = String::new();
+        let mut last = 0;
+        let mut staged = vec![];
+        let mut stage = |name: String, bytes: &[u8]| -> Result<(), String> {
+            let mut f = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+            f.write_all(bytes).map_err(|e| e.to_string())?;
+            staged.push((f, dir.join(name)));
+            Ok(())
+        };
+        for (i, e) in doc.entries.iter().enumerate() {
+            let Some(template) = &e.draft.body else {
+                continue;
+            };
+            let b = template.open()?;
+            if !matches!(b.mode, crate::body::Mode::Hex | crate::body::Mode::Cbor) {
+                continue;
+            }
+            let raw = &doc.source[e.request.clone()];
+            let node = Node::parse(raw)?;
+            let span = node
+                .get("body")
+                .ok_or("Missing embedded body")?
+                .span
+                .clone();
+            let name = format!("payload-{:04}.bin", i + 1);
+            stage(name.clone(), &b.bytes)?;
+            let mut value = b.value()?;
+            if let Some(options) = value["options"].as_object_mut() {
+                options.remove("packetkite");
+            }
+            value["file"]["src"] = name.into();
+            output.push_str(&doc.source[last..e.request.start + span.start]);
+            output.push_str(&value.to_string());
+            last = e.request.start + span.end;
+        }
+        output.push_str(&doc.source[last..]);
+        stage("collection.json".into(), output.as_bytes())?;
+        for (f, path) in staged {
+            f.persist_noclobber(path).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
     /// Return the refreshed index only after replacement. A clean save never touches disk.
     pub fn save(&self, edits: &Edits) -> Result<Option<Self>, String> {
         if edits.profile.as_deref().is_none_or(|p| p == &self.profile)

@@ -615,6 +615,9 @@ mod tests {
         assert!(buf[..n].starts_with(b"POST /submit "));
         socket.write_all(b"HTTP/1.1 201 Created\r\nContent-Type: text/plain\r\nContent-Length: 4\r\n\r\ndone").await.unwrap();
         wait(&mut a, &c, |a| a.tabs[0].reply.is_some()).await;
+        a.tabs[0].draft.body = Some(Arc::new(packetkite::body::Body::parse(
+            serde_json::json!({"mode":"raw","raw":"{{pending}}","custom":7}),
+        )));
         a.tabs[0].draft.url.push_str("?draft={{name}}");
         a.tabs[0].draft.parse_url();
         a.tabs.push(Tab::temporary());
@@ -846,7 +849,7 @@ mod tests {
         let secret = "canary-72bc3";
         let answers = Answers::from([("pass".into(), secret.into())]);
         let jar = SharedJar::default();
-        for (i, kind) in ["basic", "apikey", "bearer", "noauth", "login"]
+        for (i, kind) in ["basic", "apikey", "bearer", "noauth", "login", "body"]
             .iter()
             .enumerate()
         {
@@ -854,7 +857,12 @@ mod tests {
                 url: format!("http://{}/{}", listener.local_addr().unwrap(), kind),
                 ..Default::default()
             };
-            if *kind != "login" {
+            if *kind == "body" {
+                draft.method = "POST".into();
+                draft.body = Some(Arc::new(packetkite::body::Body::parse(
+                    serde_json::json!({"mode":"raw","raw":"{{pass}}"}),
+                )))
+            } else if *kind != "login" {
                 draft.auth = Some(Box::new(Auth {
                     kind: kind.to_string(),
                     user: "probe".into(),
@@ -871,6 +879,12 @@ mod tests {
                 let mut wire = Vec::new();
                 while !wire.ends_with(b"\r\n\r\n") {
                     wire.push(socket.read_u8().await.unwrap())
+                }
+                if *kind == "body" {
+                    let mut bytes = vec![0; secret.len()];
+                    socket.read_exact(&mut bytes).await.unwrap();
+                    assert_eq!(bytes, secret.as_bytes());
+                    wire.extend(bytes);
                 }
                 let wire = String::from_utf8(wire).unwrap();
                 let body = format!("issued-51f99 {wire}");
@@ -938,7 +952,7 @@ mod tests {
         change_privacy(root, Default::default(), false, true).unwrap();
         quit(&mut restart, &c).await;
         let snap = read(root).unwrap();
-        assert_eq!(snap.tabs.len(), 5);
+        assert_eq!(snap.tabs.len(), 6);
         assert!(snap.tabs.iter().all(|p| p.body.is_none()));
         fs::write(root.join("keep.txt"), "unrelated").unwrap();
         change_privacy(root, Default::default(), true, true).unwrap();

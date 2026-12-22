@@ -97,6 +97,9 @@ impl std::fmt::Debug for Reply {
 }
 
 pub struct Reply {
+    pub spool: Option<crate::body::store::Spool>,
+    pub saved: bool,
+    pub invalid_json: bool,
     pub history: Option<crate::tls::Summary>,
     pub sensitive: bool,
     pub omitted: bool,
@@ -210,6 +213,9 @@ impl Previous {
             _ => return Err("Unknown HTTP version".into()),
         };
         Ok(Reply {
+            spool: None,
+            saved: false,
+            invalid_json: false,
             history: self.handshake.clone(),
             omitted: self.omitted,
             sensitive: self.omitted,
@@ -239,11 +245,39 @@ pub async fn send(plan: Plan) -> Result<Reply, String> {
 async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     let start = Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    let invalid_json = plan.1.body.as_ref().is_some_and(|b| {
+        !b.disabled
+            && b.mode == crate::body::Mode::Json
+            && b.text.len() <= 1 << 20
+            && serde_json::from_str::<&serde_json::value::RawValue>(&b.text).is_err()
+    });
+    let received = plan.1.progress.2.clone();
+    let first = plan.1.progress.3.clone();
+    let mut target = if let Some(dest) = plan.1.download.clone() {
+        Some(
+            tokio::task::spawn_blocking(move || {
+                if dest.try_exists().map_err(|_| "Cannot check destination")? {
+                    return Err("Choose a new file. Nothing sent.");
+                }
+                let file = tempfile::NamedTempFile::new_in(dest.parent().ok_or("Invalid folder")?)
+                    .map_err(|_| "Cannot create download")?;
+                let (file, temp) = file.into_parts();
+                Ok((tokio::fs::File::from_std(file), temp, dest))
+            })
+            .await
+            .map_err(|_| "Cannot prepare download")??,
+        )
+    } else {
+        None
+    };
     let (mut response, tls, driver, sensitive) =
         tokio::time::timeout_at(deadline, hops::run(plan, roots))
             .await
             .map_err(|_| "Timed out waiting for response")??;
     let mut reply = Reply {
+        spool: None,
+        saved: false,
+        invalid_json,
         history: None,
         sensitive,
         omitted: false,
@@ -282,14 +316,36 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
             value.to_str().unwrap_or("[binary value]")
         );
     }
+    reply.sensitive |= hops::sensitive(&reply.headers);
+    let mut writer = crate::body::store::Writer::default();
     loop {
         match tokio::time::timeout_at(deadline, response.body_mut().frame()).await {
             Ok(Some(Ok(frame))) => {
                 if let Some(data) = frame.data_ref() {
+                    if !data.is_empty() && first.get().is_none() {
+                        let _ = first.set(data[..data.len().min(1024)].to_vec());
+                    }
+                    if let Some((file, _, _)) = &mut target {
+                        use tokio::io::AsyncWriteExt;
+                        if file.write_all(data).await.is_err() {
+                            reply.interrupted = Some("Download write failed".into());
+                            break;
+                        }
+                    } else if !reply.sensitive && reply.bytes + data.len() as u64 > PREVIEW as u64 {
+                        if reply.bytes <= PREVIEW as u64
+                            && (reply.preview.len() as u64 != reply.bytes
+                                || hops::sensitive(&String::from_utf8_lossy(&reply.preview)))
+                        {
+                            reply.sensitive = true
+                        } else {
+                            writer.push(&reply.preview, data).await
+                        }
+                    }
                     if reply.bytes == reply.preview.len() as u64 && reply.preview.len() < PREVIEW {
                         reply.reservation.append(&CACHE, &mut reply.preview, data);
                     }
                     reply.bytes += data.len() as u64;
+                    received.store(reply.bytes, std::sync::atomic::Ordering::Relaxed);
                 }
             }
             Ok(None) => break,
@@ -303,6 +359,21 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
             }
         }
     }
+    reply.spool = writer.finish().await;
+    if reply.interrupted.is_none()
+        && let Some((mut f, tmp, path)) = target
+    {
+        use tokio::io::AsyncWriteExt;
+        if f.flush().await.is_ok() {
+            drop(f);
+            reply.saved = tokio::task::spawn_blocking(move || tmp.persist_noclobber(path).is_ok())
+                .await
+                .unwrap_or(false)
+        }
+        if !reply.saved {
+            reply.interrupted = Some("Cannot publish download. Choose a new file.".into())
+        }
+    }
     reply.sensitive |= hops::sensitive(&reply.headers)
         || hops::sensitive(&String::from_utf8_lossy(&reply.preview));
     if reply.interrupted.is_none() {
@@ -312,7 +383,7 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     Ok(reply)
 }
 
-type Http1 = conn::http1::SendRequest<http_body_util::Empty<hyper::body::Bytes>>;
+type Http1 = conn::http1::SendRequest<crate::body::wire::Upload>;
 struct Task(tokio::task::JoinHandle<Result<(), hyper::Error>>);
 impl Drop for Task {
     fn drop(&mut self) {
@@ -391,7 +462,7 @@ impl Plan {
         t.pool = pool;
     }
 }
-fn origin_form(request: &mut hyper::Request<http_body_util::Empty<hyper::body::Bytes>>) {
+fn origin_form(request: &mut hyper::Request<crate::body::wire::Upload>) {
     *request.uri_mut() = request
         .uri()
         .path_and_query()
@@ -401,11 +472,11 @@ fn origin_form(request: &mut hyper::Request<http_body_util::Empty<hyper::body::B
 }
 
 async fn connect(
-    plan: Plan,
+    plan: hyper::Request<crate::body::wire::Upload>,
     roots: RootCertStore,
     ctx: &crate::tls::Context,
 ) -> Result<(Response<Incoming>, Option<Tls>, Driver), String> {
-    let uri = plan.0.uri();
+    let uri = plan.uri();
     let host = uri
         .host()
         .ok_or("Missing host")?
@@ -479,7 +550,7 @@ async fn connect(
             && item.since.elapsed() < Duration::from_secs(15)
             && item.tx.ready().await.is_ok()
         {
-            let mut request = plan.0;
+            let mut request = plan;
             origin_form(&mut request);
             item.tls.evidence.summary.reused = true;
             if let Ok(mut r) = record.lock() {
@@ -600,7 +671,7 @@ async fn connect(
 }
 
 async fn issue<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-    Plan(mut request, _): Plan,
+    mut request: hyper::Request<crate::body::wire::Upload>,
     stream: S,
     tls: Option<Tls>,
     pool: Option<(Pool, Key)>,

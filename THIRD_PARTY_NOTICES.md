@@ -1,4 +1,4 @@
-# PacketKite M0 through M2d third-party notices
+# PacketKite M0 through M2e third-party notices
 
 PacketKite is licensed under [GPL-3.0-only](LICENSE). The following direct
 dependencies retain their upstream licenses. Versions come from [Cargo.lock](Cargo.lock).
@@ -6,6 +6,13 @@ Each link opens the corresponding crate's published source and license informati
 
 | Dependency | Declared license options |
 |---|---|
+| [minicbor 2.3.1](https://docs.rs/crate/minicbor/2.3.1/source/) | BlueOak-1.0.0 |
+| [async-stream 0.3.6](https://docs.rs/crate/async-stream/0.3.6/source/) | MIT |
+| [brotli 8.0.4](https://docs.rs/crate/brotli/8.0.4/source/) | BSD-3-Clause AND MIT |
+| [image 0.25.10](https://docs.rs/crate/image/0.25.10/source/) | MIT OR Apache-2.0 |
+| [flate2 1.1.11](https://docs.rs/crate/flate2/1.1.11/source/) | MIT OR Apache-2.0 |
+| [memchr 2.8.4](https://docs.rs/crate/memchr/2.8.4/source/) | Unlicense OR MIT |
+| [xml-rs 0.8.29](https://docs.rs/crate/xml-rs/0.8.29/source/) | MIT |
 | [aws-lc-rs 1.20.0](https://docs.rs/crate/aws-lc-rs/1.20.0/source/) | ISC AND (Apache-2.0 OR ISC) |
 | [base64 0.22.1](https://docs.rs/crate/base64/0.22.1/source/) | MIT OR Apache-2.0 |
 | [cookie_store 0.22.1](https://docs.rs/crate/cookie_store/0.22.1/source/) | MIT OR Apache-2.0 |

@@ -100,6 +100,10 @@ pub fn cookie_id(c: &cookie_store::Cookie<'_>) -> (String, String, String) {
 
 #[derive(Default, Clone)]
 pub(crate) struct Options {
+    pub body: Option<std::sync::Arc<crate::body::Body>>,
+    pub paths: Vec<std::path::PathBuf>,
+    pub download: Option<std::path::PathBuf>,
+    pub progress: crate::body::wire::Progress,
     pub tls: Box<crate::tls::Context>,
     pub digest: Option<(String, String)>,
     pub query: Option<(String, String)>,
@@ -109,6 +113,27 @@ pub(crate) struct Options {
 }
 
 /// Preparation discovers referenced names without contacting the credential backend.
+/// A GUI snapshot validated for origin and credentials, awaiting lazy body resolution.
+pub struct Pending(Operation, Option<std::sync::Arc<crate::body::Body>>);
+impl Pending {
+    pub fn capture(d: &Draft, p: &Profile, folder: &[usize]) -> Result<Self, String> {
+        let mut head = d.clone();
+        let body = head.body.take();
+        Ok(Self(Operation::prepare(&head, p, folder)?, body))
+    }
+    pub fn prepare(self) -> Result<Operation, String> {
+        let Self(mut op, body) = self;
+        if let Some(b) = body {
+            op.draft.body = Some(if b.lazy.is_some() {
+                std::sync::Arc::new(b.open()?)
+            } else {
+                b
+            });
+            op.required = op.resolve(None)?.2;
+        }
+        Ok(op)
+    }
+}
 pub struct Operation {
     pub tls: crate::tls::Policy,
     draft: Draft,
@@ -205,6 +230,11 @@ impl Operation {
             required: Default::default(),
             origin: String::new(),
         };
+        if let Some(b) = &op.draft.body
+            && b.lazy.is_some()
+        {
+            op.draft.body = Some(std::sync::Arc::new(b.open()?));
+        }
         let (draft, _, required) = op.resolve(None)?;
         op.origin = destination(&draft.url)?;
         op.tls.validate()?;
@@ -269,7 +299,22 @@ impl Operation {
             }
             auth.secret = expand(&auth.secret)?;
         }
+        if let Some(body) = &mut draft.body
+            && body.needs_resolution()
+        {
+            std::sync::Arc::make_mut(body).resolve(expand)?;
+        }
         Ok((draft, auth, r.required))
+    }
+    pub fn upload_tokens(&self) -> Vec<String> {
+        self.draft
+            .body
+            .iter()
+            .filter(|b| !b.disabled)
+            .flat_map(|b| b.rows.iter())
+            .filter(|r| r.file && !r.disabled)
+            .map(|r| r.token.clone())
+            .collect()
     }
     pub fn finish(self, answers: &Answers, jar: Option<SharedJar>) -> Result<Plan, String> {
         let (mut d, a, _) = self.resolve(Some(answers))?;
@@ -277,6 +322,7 @@ impl Operation {
             return Err("Protected values cannot change the destination".into());
         }
         let mut opts = Options {
+            body: d.body.take(),
             jar: if d.bypass { None } else { jar },
             redirects: d.redirects,
             protected: !self.required.is_empty() || a.kind != "noauth",

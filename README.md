@@ -1,6 +1,6 @@
 # PacketKite
 
-Native HTTP client for Windows, Linux and macOS. M2d TLS and client certificate review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
+Native HTTP client for Windows, Linux and macOS. M2e body editor and response viewer review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
 
 ## Appearance
 
@@ -225,10 +225,49 @@ before taking further action. There is no cross-filesystem atomic commit.
 
 See [M2a results and screenshots](measurements/EDITING.md).
 
+## Bodies and responses
+
+Open **Body** in the request editor. JSON, XML and Text share a source
+editor. Changes to indentation, formatting or minification require an edit
+or an explicit command. Validation is advisory for raw JSON and XML.
+Templates keep their {{variables}} on disk. GraphQL takes a query, an
+optional operation name and a JSON object for variables. The form editors
+keep duplicate rows in order. Disable a manual Content-Type before
+sending multipart data so the generated boundary can be used.
+
+Choose **Binary File** for large files or firmware. Re-select any imported
+file on this device. Review all paths and the destination before approving
+Send. A file whose length or modification time changed needs reselection.
+The client pauses redirects with a body and blocks file replay during
+Digest challenges. Use the same origin and send only to a trusted server.
+
+Choose **Hex** or **CBOR** to embed bytes. Select a byte, Shift-click to
+extend, enter pairs such as `0x01, 0x02, 0xFF` and use Insert or Write.
+The inspector starts at the cursor. CBOR offers typed composition and a
+diagnostic subset such as `{1: 3300, 2: 22.5, 3: h'00ff80'}`. Encoding
+replaces the embedded value. Decode keeps the original bytes intact.
+Use **Collection settings → Overview → Export for Postman** to extract
+embedded payloads into a new empty directory. Include the files when
+sharing. Postman may require local file selection.
+
+The response toolbar switches views without another Send. Use **Find**
+to search original bytes. Right-click a JSON tree row to copy a pointer
+or a value. **Save original** preserves content encoding. **Save display**
+saves the active formatted or decoded text. For large or private responses,
+right-click **Send** and choose **Send and save original** before sending.
+This explicitly writes the result, including any secrets echoed by a server.
+Choose a new filename. Interrupted downloads cannot be published as complete.
+
+Large unprotected downloads use temporary storage up to 256 MiB per body
+and 512 MiB total. Private responses keep a RAM preview only unless
+explicitly saved. Closing or replacing a result releases its temporary file.
+A restored session has only its retained preview. See [M2e limits and
+measurements](measurements/BODIES.md).
+
 ## Manual smoke checklist
 
 1. Run `cargo run --locked --example loopback` in a second shell. Use only synthetic headers. The development server echoes the request. Stop it with Ctrl+C.
-2. Launch PacketKite, paste `http://127.0.0.1:18080/`, then press Ctrl+Enter (Cmd+Enter on macOS). Check 200, HTTP version, time, size, selectable Body and Headers. Try /404, /delay followed by Esc or Cancel, and /large for the partial-preview notice. Drag the divider and resize the window.
+2. Launch PacketKite, paste `http://127.0.0.1:18080/`, then press Ctrl+Enter (Cmd+Enter on macOS). Check 200, HTTP version, time, size, selectable Body and Headers. Try /404, /delay followed by Esc or Cancel, and /large for temporary storage and exact export. Drag the divider and resize the window.
 3. Try long URLs, long header values, duplicate keys and disabled rows. Focus the empty header row without typing. Confirm no header was added. Tab between fields and copy a selection. Check both themes and desktop scaling.
 4. Copy `fixtures/postman/roundtrip.json` to a disposable directory. Use Open collection or Ctrl+O and select Lab → Devices → List devices. Save with Ctrl+S. Confirm bytes and modification time are unchanged. Set X-Device to walter-02 and Send. Compare against `fixtures/postman/expected-after-edit.json` with `Get-FileHash`. Check repeated tags, absence of X-Disabled on the wire and the sibling script warning.
 5. On another disposable copy, change the header and make the file read-only before Send. Expect HTTP 200 alongside Not saved. Toggle Hide sidebar. Restore write access, choose Retry save and confirm the server receives no second request. Repeat with an external edit and confirm external bytes survive. Use Resolve and Save As to preserve a separate copy. Verify a newer external edit prevents an outdated overwrite.
@@ -237,6 +276,6 @@ See [M2a results and screenshots](measurements/EDITING.md).
 
 ## Review scope
 
-Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each in 8 KiB pages within a shared 8 MiB budget. No body export or Logbook.
+Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each within a shared 8 MiB budget. Raw and Hex views use 16 KiB pages. Logbook remains outside this milestone.
 
 [Measurements and captures](measurements/README.md) · [Architecture](ARCHITECTURE.md) · [Milestones](PROGRESS.md)

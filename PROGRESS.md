@@ -1,8 +1,33 @@
 # PacketKite handoff
 
 Follow DESIGN.md §7. Stop for architectural and functional review on
-`feature/m2d-tls-mtls`. Local master contains M2c at
-`e1759d5291d2e85574f2edf3308062b9faa832ca`. M2d is separate.
+`feature/m2e-body-editors-response-viewers`. Local master was fast-forwarded
+from `e1759d5291d2e85574f2edf3308062b9faa832ca` to M2d at
+`95b9129c54cc5e61aa1338b632a166d5f792beb4`. No blocking finding in the
+final review of imported TLS policy, key consent, connection isolation,
+secret handling, required hybrid negotiation or experimental MTC labels.
+All 84 enabled software tests passed before consolidation.
+
+[M2e evidence, limits and screenshots](measurements/BODIES.md) cover
+source-preserving body editing, file approvals, bounded streaming,
+read-only response views, search and export. Windows passed 104 software
+tests, 103 glow tests and 24 optimized integration tests. The offline
+checker accepted 44 cases and rejected three malformed controls.
+Review large source copy costs, partial structured editors and platform
+coverage before consolidation. M2e remains separate. M2f has not started.
+
+## Backlog after M2d
+
+- HTTP/2 connection reuse
+- Password-protected mTLS connection reuse
+- TLS session resumption
+- PKCS#12 support
+- Certificate revocation inspection
+- Hardware-backed private keys
+- Full Merkle Tree Certificate support when practical
+- Remaining Linux and macOS validation
+
+## Prior evidence
 
 [M2d evidence and captures](measurements/TLS.md) cover TLS inheritance,
 local mTLS bindings, trust checks, isolation, live peer inspection and

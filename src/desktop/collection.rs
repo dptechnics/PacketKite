@@ -1,7 +1,7 @@
 use super::{Job, editor::editor, style::*};
 use egui::*;
 use packetkite::{
-    access::{Operation, SharedJar},
+    access::{Pending, SharedJar},
     document::{Document, Edits, Item},
 };
 use std::sync::Arc;
@@ -76,7 +76,7 @@ impl Collection {
             self.failure = None;
         }
     }
-    pub fn plan(&self, id: usize, skip_scripts: bool) -> Result<Operation, String> {
+    pub fn plan(&self, id: usize, skip_scripts: bool) -> Result<Pending, String> {
         let e = &self.doc.entries[id];
         if let Some(reason) = &e.blocked {
             return Err(reason.clone());
@@ -87,7 +87,7 @@ impl Collection {
         if e.scripts && !skip_scripts {
             return Err("Confirm sending without scripts first".into());
         }
-        Operation::prepare(
+        Pending::capture(
             &self.edits[&id],
             self.edits.profile.as_deref().unwrap_or(&self.doc.profile),
             &e.folder,
@@ -349,7 +349,13 @@ mod tests {
         file.edits.profile = Some(Box::new(p));
         let answers =
             packetkite::access::Answers::from([("private".into(), "queued-canary-6342".into())]);
-        let _plan = file.plan(0, true).unwrap().finish(&answers, None).unwrap();
+        let _plan = file
+            .plan(0, true)
+            .unwrap()
+            .prepare()
+            .unwrap()
+            .finish(&answers, None)
+            .unwrap();
         file.save(&ctx);
         file.edits.get_mut(&0).unwrap().headers[0].value = "queued".into();
         file.save(&ctx);
@@ -364,7 +370,13 @@ mod tests {
         assert!(file.failure.is_none() && !file.dirty());
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         file.edits.get_mut(&0).unwrap().headers[0].value = "{{private}}".into();
-        let _plan = file.plan(0, true).unwrap().finish(&answers, None).unwrap();
+        let _plan = file
+            .plan(0, true)
+            .unwrap()
+            .prepare()
+            .unwrap()
+            .finish(&answers, None)
+            .unwrap();
         fs::write(&path, "external").unwrap();
         file.save(&ctx);
         timeout(Duration::from_secs(3), async {
