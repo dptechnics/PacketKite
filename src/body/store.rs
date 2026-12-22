@@ -23,6 +23,11 @@ pub(crate) struct Writer {
     stopped: bool,
 }
 impl Writer {
+    fn fail(&mut self) {
+        self.file = None;
+        self.budget = Budget::default();
+        self.stopped = true;
+    }
     pub async fn push(&mut self, preview: &[u8], bytes: &[u8]) {
         if self.stopped {
             return;
@@ -36,13 +41,13 @@ impl Writer {
                 })
                 .is_err()
         {
-            self.stopped = true;
+            self.fail();
             return;
         }
         self.budget.0 += add;
         if first {
             let Ok(Ok(file)) = tokio::task::spawn_blocking(tempfile::tempfile).await else {
-                self.stopped = true;
+                self.fail();
                 return;
             };
             self.file = Some(tokio::fs::File::from_std(file));
@@ -50,7 +55,7 @@ impl Writer {
         if let Some(f) = &mut self.file
             && ((first && f.write_all(preview).await.is_err()) || f.write_all(bytes).await.is_err())
         {
-            self.stopped = true
+            self.fail()
         }
     }
     pub async fn finish(self) -> Option<Spool> {
@@ -184,53 +189,70 @@ impl crate::transport::Reply {
         word: bool,
         stop: &std::sync::atomic::AtomicBool,
     ) -> Result<(u64, u64, u64), String> {
-        if key.is_empty() || key.len() > 8192 {
-            return Err("Enter 1 to 8192 search bytes".into());
-        }
-        let mut needle = key.to_vec();
-        if !case {
-            needle.make_ascii_lowercase()
-        }
-        let finder = memchr::memmem::Finder::new(&needle);
-        let (mut pos, mut count, mut resume) = (0, 0, 0);
+        self.match_range(key, start, back, case, word, stop)
+            .map(|(r, n, t)| (r.start, n, t))
+    }
+    /// Return the original byte range even when Unicode lowercase expands.
+    pub fn match_range(
+        &self,
+        key: &[u8],
+        start: u64,
+        back: bool,
+        case: bool,
+        word: bool,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<(std::ops::Range<u64>, u64, u64), String> {
+        let mut count = 0;
         let (mut first, mut last, mut chosen) = (None, None, None);
-        let is_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || *b >= 128;
-        while pos < self.retained() {
-            super::data::check(stop)?;
-            let base = pos.saturating_sub(1);
-            let mut buf = self.window(base, 65537 + key.len())?;
-            if !case {
-                buf.make_ascii_lowercase()
-            }
-            let mut at = (resume.max(pos) - base) as usize;
-            while let Some(i) = finder.find(&buf[at..]) {
-                let i = i + at;
-                let absolute = base + i as u64;
-                if absolute >= pos + 65536 {
-                    break;
-                }
-                if word
-                    && (i > 0 && is_word(&buf[i - 1])
-                        || buf.get(i + key.len()).is_some_and(is_word))
-                {
-                    at = i + 1;
-                    continue;
-                }
-                at = i + key.len();
-                resume = base + at as u64;
+        super::search::scan(
+            self.retained() as usize,
+            key,
+            case,
+            word,
+            |r| {
+                super::data::check(stop)?;
+                self.window(r.start as u64, r.len())
+            },
+            |r| {
                 count += 1;
-                let hit = (absolute, count);
-                first.get_or_insert(hit);
-                last = Some(hit);
-                if (back && absolute < start) || (!back && absolute >= start && chosen.is_none()) {
-                    chosen = Some(hit)
+                let p = r.start as u64;
+                let h = (p..r.end as u64, count);
+                first.get_or_insert_with(|| h.clone());
+                last = Some(h.clone());
+                if back && p < start || !back && p >= start && chosen.is_none() {
+                    chosen = Some(h)
                 }
-            }
-            pos += 65536;
-        }
+            },
+        )?;
         let (p, n) = chosen
             .or(if back { last } else { first })
             .ok_or("No matches in retained bytes")?;
         Ok((p, n, count))
+    }
+}
+
+#[cfg(test)]
+mod faults {
+    use super::*;
+    #[tokio::test]
+    async fn failed_spool_releases_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(dir.path().join("input")).unwrap();
+        drop(file);
+        let mut w = Writer {
+            file: Some(
+                tokio::fs::File::open(dir.path().join("input"))
+                    .await
+                    .unwrap(),
+            ),
+            ..Default::default()
+        };
+        w.push(&[], b"partial").await;
+        // Tokio can defer the OS write error to the next write or flush.
+        w.push(&[], b"second").await;
+        assert!(w.finish().await.is_none());
+        let mut retry = Writer::default();
+        retry.push(&[], b"retry").await;
+        assert_eq!(retry.finish().await.unwrap().size(), 5)
     }
 }

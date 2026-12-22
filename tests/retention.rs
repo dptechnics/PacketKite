@@ -45,7 +45,14 @@ async fn fetch(n: usize, kind: &str, target: Option<std::path::PathBuf>) -> Repl
                     .await
                     .unwrap()
             }
-            s.write_all(&block[..len]).await.unwrap();
+            if kind == "canary" && i == 12 * 65536 {
+                s.write_all(b"PassW").await.unwrap();
+                tokio::task::yield_now().await;
+                s.write_all(b"ord=KITE-canary-741").await.unwrap();
+                s.write_all(&block[24..len]).await.unwrap()
+            } else {
+                s.write_all(&block[..len]).await.unwrap();
+            }
             if kind == "chunked" {
                 s.write_all(b"\r\n").await.unwrap()
             }
@@ -247,6 +254,10 @@ async fn cancel_direct_near_completion() {
     })
     .await
     .expect("at least 95 percent received while server withholds final byte");
+    if let Some(flag) = std::env::var_os("KITE_CRASH_READY") {
+        std::fs::write(flag, dir.path().to_str().unwrap()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    }
     task.abort();
     assert!(task.await.unwrap_err().is_cancelled());
     // An outstanding async write may hold the temporary handle briefly.
@@ -258,4 +269,47 @@ async fn cancel_direct_near_completion() {
     })
     .await
     .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn exclusive_stage_dies_with_process() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let ready = dir.path().join("ready");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "cancel_direct_near_completion"])
+        .env("TEMP", dir.path())
+        .env("TMP", dir.path())
+        .env("KITE_CRASH_READY", &ready)
+        .spawn()
+        .unwrap();
+    let mut stage = None;
+    for _ in 0..500 {
+        if let Ok(path) = std::fs::read_to_string(&ready)
+            && !path.is_empty()
+        {
+            stage = Some(std::path::PathBuf::from(path));
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10))
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let folder = stage.unwrap();
+    assert!(folder.starts_with(dir.path()));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+#[tokio::test]
+async fn late_private_marker_and_direct_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("saved");
+    let reply = fetch(M, "", Some(target.clone())).await;
+    assert!(reply.saved, "{:?}", reply.interrupted);
+    let data = std::fs::read(target).unwrap();
+    assert_eq!(data.len(), M);
+    assert!(data.iter().enumerate().all(|(i, b)| *b == i as u8));
+    let r = fetch(M, "canary", None).await;
+    assert!(r.sensitive && r.spool.is_none() && !r.complete());
+    assert!(!format!("{r:?}").contains("KITE-canary-741"));
 }

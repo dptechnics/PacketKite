@@ -571,6 +571,13 @@ impl Document {
     }
     /// Return the refreshed index only after replacement. A clean save never touches disk.
     pub fn save(&self, edits: &Edits) -> Result<Option<Self>, String> {
+        self.save_with(edits, |file, bytes| file.write_all(bytes))
+    }
+    fn save_with(
+        &self,
+        edits: &Edits,
+        write: impl FnOnce(&mut tempfile::NamedTempFile, &[u8]) -> std::io::Result<()>,
+    ) -> Result<Option<Self>, String> {
         if edits.profile.as_deref().is_none_or(|p| p == &self.profile)
             && edits
                 .iter()
@@ -600,7 +607,7 @@ impl Document {
         };
         let mut temp = tempfile::NamedTempFile::new_in(self.path.parent().ok_or("Missing parent")?)
             .map_err(|e| e.to_string())?;
-        temp.write_all(next.source.as_bytes())
+        write(&mut temp, next.source.as_bytes())
             .and_then(|_| temp.flush())
             .and_then(|_| temp.as_file().set_permissions(perms))
             .and_then(|_| temp.as_file().sync_all())
@@ -608,5 +615,56 @@ impl Document {
         check()?;
         temp.persist(&self.path).map_err(|e| e.to_string())?;
         Ok(Some(next))
+    }
+}
+
+#[cfg(test)]
+mod persistence_limits {
+    use super::*;
+    #[test]
+    fn size_and_failed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.json");
+        let original = include_str!("../../fixtures/postman/mixed.json");
+        std::fs::write(&path, original).unwrap();
+        let doc = Document::open(&path).unwrap();
+        let mut d = doc.entries[0].draft.clone();
+        d.url = "https://example.invalid/edited".into();
+        let edits = Edits::from([(0, d)]);
+        for kind in [
+            std::io::ErrorKind::StorageFull,
+            std::io::ErrorKind::PermissionDenied,
+            std::io::ErrorKind::Interrupted,
+        ] {
+            assert!(
+                doc.save_with(&edits, |f, b| {
+                    f.write_all(&b[..64])?;
+                    Err(kind.into())
+                })
+                .is_err()
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+        let saved = doc.save(&edits).unwrap().unwrap();
+        let base = saved.source.len();
+        for size in [
+            MAX_SOURCE as usize - 1,
+            MAX_SOURCE as usize,
+            MAX_SOURCE as usize + 1,
+            50 << 20,
+        ] {
+            let mut text = saved.source.clone();
+            text.push_str(&" ".repeat(size - base));
+            std::fs::write(&path, &text).unwrap();
+            assert_eq!(Document::open(&path).is_ok(), size <= MAX_SOURCE as usize);
+            if size == MAX_SOURCE as usize {
+                let big = Document::open(&path).unwrap();
+                let mut draft = big.entries[0].draft.clone();
+                draft.url.push_str("/over");
+                assert!(big.save(&Edits::from([(0, draft)])).is_err());
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
+        }
     }
 }

@@ -242,6 +242,20 @@ pub async fn send(plan: Plan) -> Result<Reply, String> {
     .await
 }
 
+// Scan late textual credentials across frames without decoding binary payloads.
+// Limit scratch space to one block plus overlap.
+fn late_marker(tail: &mut Vec<u8>, data: &[u8]) -> bool {
+    for chunk in data.chunks(65536) {
+        tail.extend_from_slice(chunk);
+        tail.make_ascii_lowercase();
+        if hops::markers(tail) {
+            return true;
+        }
+        tail.drain(..tail.len().saturating_sub(16));
+    }
+    false
+}
+
 async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     let start = Instant::now();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -257,10 +271,30 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
         Some(
             tokio::task::spawn_blocking(move || {
                 if dest.try_exists().map_err(|_| "Cannot check destination")? {
-                    return Err("Choose a new file. Nothing sent.");
+                    return Err("Choose a new file. Nothing sent.".to_owned());
                 }
-                let file = tempfile::NamedTempFile::new_in(dest.parent().ok_or("Invalid folder")?)
-                    .map_err(|_| "Cannot create download")?;
+                let folder = dest.parent().ok_or("Invalid folder")?;
+                #[cfg(windows)]
+                let file = {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    // Exclusive handle owns cleanup, including termination. Never unlink
+                    // this name on Drop, as it may have been reused after handle close.
+                    const DELETE_ON_CLOSE: u32 = 0x04000000;
+                    tempfile::Builder::new()
+                        .prefix(".packetkite-")
+                        .disable_cleanup(true)
+                        .make_in(folder, |p| {
+                            std::fs::OpenOptions::new()
+                                .create_new(true)
+                                .write(true)
+                                .share_mode(0)
+                                .custom_flags(DELETE_ON_CLOSE)
+                                .open(p)
+                        })
+                };
+                #[cfg(not(windows))]
+                let file = tempfile::NamedTempFile::new_in(folder);
+                let file = file.map_err(|e| format!("Cannot create download: {e}"))?;
                 let (file, temp) = file.into_parts();
                 Ok((tokio::fs::File::from_std(file), temp, dest))
             })
@@ -318,6 +352,7 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     }
     reply.sensitive |= hops::sensitive(&reply.headers);
     let mut writer = crate::body::store::Writer::default();
+    let mut tail = Vec::new();
     loop {
         match tokio::time::timeout_at(deadline, response.body_mut().frame()).await {
             Ok(Some(Ok(frame))) => {
@@ -327,21 +362,19 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
                     }
                     if let Some((file, _, _)) = &mut target {
                         use tokio::io::AsyncWriteExt;
-                        if file.write_all(data).await.is_err() {
-                            reply.interrupted = Some("Download write failed".into());
+                        if let Err(e) = file.write_all(data).await {
+                            reply.interrupted = Some(format!("Download write failed: {e}"));
                             break;
                         }
                     } else if !reply.sensitive && reply.bytes + data.len() as u64 > PREVIEW as u64 {
-                        if reply.bytes <= PREVIEW as u64
-                            && (reply.preview.len() as u64 != reply.bytes || {
-                                let mut prefix = reply.preview.clone();
-                                prefix.extend_from_slice(
-                                    &data[..data.len().min(PREVIEW + 32 - prefix.len())],
-                                );
-                                hops::sensitive(&String::from_utf8_lossy(&prefix))
-                            })
+                        let first = reply.bytes <= PREVIEW as u64;
+                        if first
+                            && (reply.preview.len() as u64 != reply.bytes
+                                || late_marker(&mut tail, &reply.preview))
+                            || late_marker(&mut tail, data)
                         {
-                            reply.sensitive = true
+                            reply.sensitive = true;
+                            writer = Default::default();
                         } else {
                             writer.push(&reply.preview, data).await
                         }
@@ -370,12 +403,23 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     {
         use tokio::io::AsyncWriteExt;
         if f.flush().await.is_ok() {
-            drop(f);
-            reply.saved = tokio::task::spawn_blocking(move || tmp.persist_noclobber(path).is_ok())
-                .await
-                .unwrap_or(false)
+            // Keep the exclusive Windows handle live through no-clobber publication.
+            // No detached worker can publish after a cancelled await.
+            #[cfg(windows)]
+            let result = std::fs::hard_link(&tmp, path);
+            #[cfg(not(windows))]
+            let result = {
+                drop(f);
+                tmp.persist_noclobber(path).map_err(|e| e.error)
+            };
+            match result {
+                Ok(()) => reply.saved = true,
+                Err(e) => {
+                    reply.interrupted = Some(format!("Cannot publish completed download: {e}"))
+                }
+            }
         }
-        if !reply.saved {
+        if !reply.saved && reply.interrupted.is_none() {
             reply.interrupted = Some("Cannot publish download. Choose a new file.".into())
         }
     }

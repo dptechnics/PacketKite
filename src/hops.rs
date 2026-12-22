@@ -216,7 +216,9 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
     }
 }
 pub(super) fn sensitive(s: &str) -> bool {
-    let s = s.to_ascii_lowercase();
+    markers(s.to_ascii_lowercase().as_bytes())
+}
+pub(super) fn markers(s: &[u8]) -> bool {
     [
         "token",
         "password",
@@ -232,7 +234,7 @@ pub(super) fn sensitive(s: &str) -> bool {
         "private key",
     ]
     .iter()
-    .any(|key| s.contains(key))
+    .any(|key| memchr::memmem::find(s, key.as_bytes()).is_some())
 }
 
 fn prevent_downgrade(from: &Url, to: &Url) -> Result<(), String> {

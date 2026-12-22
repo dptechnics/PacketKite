@@ -2,6 +2,7 @@
 pub mod compose;
 pub mod data;
 pub mod index;
+pub mod search;
 pub mod store;
 pub mod wire;
 use base64::{Engine, engine::general_purpose::STANDARD};
