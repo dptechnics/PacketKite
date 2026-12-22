@@ -524,3 +524,96 @@ async fn long_text_and_json_replies_keep_the_tail_outside_the_preview() {
         );
     }
 }
+
+#[tokio::test]
+async fn search_counts_wrap_and_privacy_boundary() {
+    let mut b = vec![b' '; 1 << 20];
+    for i in [16382, 65534, 131070] {
+        b[i..i + 4].copy_from_slice(b"Test")
+    }
+    b[16381] = b'x';
+    b[262143..262147].copy_from_slice(&[0, 255, 1, 0]);
+    let (url, job) = server(b).await;
+    let r = transport::send(
+        Draft {
+            url,
+            ..Default::default()
+        }
+        .plan()
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    job.await.unwrap();
+    let stop = AtomicBool::new(false);
+    assert_eq!(
+        r.matches(b"test", 0, false, false, true, &stop).unwrap(),
+        (65534, 1, 2)
+    );
+    assert_eq!(
+        r.matches(b"Test", 0, true, true, true, &stop).unwrap(),
+        (131070, 2, 2)
+    );
+    assert_eq!(
+        r.matches(b"Test", 131071, false, true, false, &stop)
+            .unwrap(),
+        (16382, 1, 3)
+    );
+    assert!(r.matches(b"test", 0, true, true, true, &stop).is_err());
+    assert_eq!(
+        r.matches(&[0, 255, 1, 0], 0, false, true, false, &stop)
+            .unwrap()
+            .0,
+        262143
+    );
+    assert!(r.matches(b" ", 0, false, true, false, &stop).unwrap().2 > 1000000);
+    assert!(
+        r.matches(b"x", 0, false, true, false, &AtomicBool::new(true))
+            .is_err()
+    );
+    let mut b = vec![b'x'; 1 << 20];
+    b[524283..524291].copy_from_slice(b"password");
+    let (url, job) = server(b).await;
+    let r = transport::send(
+        Draft {
+            url,
+            ..Default::default()
+        }
+        .plan()
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    job.await.unwrap();
+    assert!(r.sensitive && r.spool.is_none() && !r.complete());
+}
+#[tokio::test]
+async fn preserved_binary_and_unicode() {
+    for source in [
+        "\u{feff}e\u{301}🌊\r\n\n\r",
+        r#"{"a":1,"a":9007199254740993,"d":0.0000000000000000000123}"#,
+    ] {
+        let mut b = body(Mode::Text, source);
+        let snapshot = Arc::new(b.clone());
+        b.mode = Mode::Json;
+        let json = serde_json::to_string(&b).unwrap();
+        let loaded: Body = serde_json::from_str(&json).unwrap();
+        assert_eq!(wire(loaded, vec![], false).await.1, source.as_bytes());
+        assert_eq!(snapshot.text, source)
+    }
+    for bytes in [
+        (0..=255).collect::<Vec<u8>>(),
+        vec![0xbf, 1, 0x18, 1, 1, 0xc0, 0x60, 255],
+        vec![255, 254, 0, 0, 0x3d, 0xd8, 0, 0xde],
+    ] {
+        let mut b = Body {
+            mode: Mode::Hex,
+            bytes: bytes.clone(),
+            ..Default::default()
+        };
+        b.mode = Mode::Cbor;
+        let saved = serde_json::to_vec(&b).unwrap();
+        let loaded = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(wire(loaded, vec![], false).await.1, bytes)
+    }
+}

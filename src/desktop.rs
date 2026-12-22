@@ -20,7 +20,9 @@ mod bytes_ui;
 mod collection;
 #[cfg(feature = "review")]
 mod exercise;
+mod inspect;
 mod inspector;
+mod raw;
 #[cfg(feature = "review")]
 pub mod review;
 mod tls_ui;

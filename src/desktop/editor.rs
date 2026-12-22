@@ -195,6 +195,16 @@ pub(super) fn editor(
     bar.selectable_value(&mut page, 2, "Authorization");
     bar.selectable_value(&mut page, 4, "Body");
     bar.selectable_value(&mut page, 3, "TLS");
+    if !busy
+        && bar.available_width() > 163.
+        && bar
+            .small_button("Send and save original…")
+            .on_hover_text("Stream this response to a new file, including any sensitive bytes.")
+            .clicked()
+    {
+        download = true;
+        controls.download = true;
+    }
     #[cfg(feature = "review")]
     if std::env::var("KITE_SCENE").is_ok_and(|s| s.starts_with("body-")) {
         page = 4

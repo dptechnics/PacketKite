@@ -1,6 +1,7 @@
 //! Portable unresolved templates. No transport credentials or authorized paths.
 pub mod compose;
 pub mod data;
+pub mod index;
 pub mod store;
 pub mod wire;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -91,6 +92,19 @@ impl std::fmt::Debug for Body {
 }
 impl serde::Serialize for Body {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if self.lazy.is_none() && matches!(self.mode, Json | Xml | Text) {
+            use serde::ser::SerializeMap;
+            let v = self.raw_metadata().map_err(serde::ser::Error::custom)?;
+            let fields = v
+                .as_object()
+                .ok_or_else(|| serde::ser::Error::custom("Expected body object"))?;
+            let mut map = s.serialize_map(Some(fields.len() + 1))?;
+            for (k, v) in fields {
+                map.serialize_entry(k, v)?;
+            }
+            map.serialize_entry("raw", &self.text)?;
+            return map.end();
+        }
         self.value()
             .map_err(serde::ser::Error::custom)?
             .serialize(s)
@@ -120,7 +134,7 @@ impl Body {
             Ok(self.clone())
         }
     }
-    pub fn parse(v: V) -> Self {
+    pub fn parse(mut v: V) -> Self {
         let fallback = || Self {
             mode: Unsupported,
             meta: v.clone(),
@@ -134,7 +148,9 @@ impl Body {
         let mode = string(&v["mode"]);
         match mode.as_str() {
             "raw" if v["raw"].is_string() => {
-                b.text = string(&v["raw"]);
+                if let V::String(text) = v["raw"].take() {
+                    b.text = text;
+                }
                 b.mode = match v.pointer("/options/raw/language").and_then(V::as_str) {
                     Some("json") => Json,
                     Some("xml") => Xml,
@@ -199,7 +215,8 @@ impl Body {
                         Some("hex") => Hex,
                         _ => return fallback(),
                     };
-                    let Ok(bytes) = STANDARD.decode(string(&ext["base64"])) else {
+                    let Ok(bytes) = STANDARD.decode(ext["base64"].as_str().unwrap_or_default())
+                    else {
                         return fallback();
                     };
                     b.bytes = bytes;
@@ -218,6 +235,32 @@ impl Body {
         }
         b
     }
+    fn raw_metadata(&self) -> Result<V, String> {
+        let mut v = if self.meta.is_object() {
+            self.meta.clone()
+        } else {
+            json!({})
+        };
+        if self.disabled || v.get("disabled").is_some() {
+            v["disabled"] = self.disabled.into()
+        }
+        v["mode"] = "raw".into();
+        v.as_object_mut().map(|m| m.remove("raw"));
+        if self.mode != Text
+            || matches!(
+                v.pointer("/options/raw/language").and_then(V::as_str),
+                Some("json" | "xml")
+            )
+        {
+            if !v["options"].is_null() && !v["options"].is_object()
+                || !v["options"]["raw"].is_null() && !v["options"]["raw"].is_object()
+            {
+                return Err("Unsupported raw body options".into());
+            }
+            v["options"]["raw"]["language"] = self.mode.name().to_ascii_lowercase().into()
+        }
+        Ok(v)
+    }
     pub fn value(&self) -> Result<V, String> {
         if let Some(raw) = &self.lazy {
             return serde_json::from_str(raw).map_err(|_| "Invalid request body".into());
@@ -235,21 +278,8 @@ impl Body {
         match self.mode {
             None => return Ok(V::Null),
             Json | Xml | Text => {
-                v["mode"] = "raw".into();
+                v = self.raw_metadata()?;
                 v["raw"] = self.text.clone().into();
-                if self.mode != Text
-                    || matches!(
-                        v.pointer("/options/raw/language").and_then(V::as_str),
-                        Some("json" | "xml")
-                    )
-                {
-                    if !v["options"].is_null() && !v["options"].is_object()
-                        || !v["options"]["raw"].is_null() && !v["options"]["raw"].is_object()
-                    {
-                        return Err("Unsupported raw body options".into());
-                    }
-                    v["options"]["raw"]["language"] = self.mode.name().to_ascii_lowercase().into()
-                }
             }
             Graphql => {
                 v["mode"] = "graphql".into();

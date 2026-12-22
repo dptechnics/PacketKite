@@ -153,3 +153,84 @@ impl crate::transport::Reply {
         Err("No further match".into())
     }
 }
+
+impl crate::transport::Reply {
+    /// Copy an explicitly selected retained byte range, even in a partial preview.
+    pub fn export_range(
+        &self,
+        range: std::ops::Range<u64>,
+        mut out: impl Write,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<(), String> {
+        if range.start > range.end || range.end > self.retained() {
+            return Err("Selection outside retained data".into());
+        }
+        let mut at = range.start;
+        while at < range.end {
+            super::data::check(stop)?;
+            let chunk = self.window(at, 65536.min((range.end - at) as usize))?;
+            out.write_all(&chunk).map_err(|e| e.to_string())?;
+            at += chunk.len() as u64;
+        }
+        Ok(())
+    }
+    /// Count non-overlapping matches and select one by absolute position with wraparound.
+    pub fn matches(
+        &self,
+        key: &[u8],
+        start: u64,
+        back: bool,
+        case: bool,
+        word: bool,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<(u64, u64, u64), String> {
+        if key.is_empty() || key.len() > 8192 {
+            return Err("Enter 1 to 8192 search bytes".into());
+        }
+        let mut needle = key.to_vec();
+        if !case {
+            needle.make_ascii_lowercase()
+        }
+        let finder = memchr::memmem::Finder::new(&needle);
+        let (mut pos, mut count, mut resume) = (0, 0, 0);
+        let (mut first, mut last, mut chosen) = (None, None, None);
+        let is_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || *b >= 128;
+        while pos < self.retained() {
+            super::data::check(stop)?;
+            let base = pos.saturating_sub(1);
+            let mut buf = self.window(base, 65537 + key.len())?;
+            if !case {
+                buf.make_ascii_lowercase()
+            }
+            let mut at = (resume.max(pos) - base) as usize;
+            while let Some(i) = finder.find(&buf[at..]) {
+                let i = i + at;
+                let absolute = base + i as u64;
+                if absolute >= pos + 65536 {
+                    break;
+                }
+                if word
+                    && (i > 0 && is_word(&buf[i - 1])
+                        || buf.get(i + key.len()).is_some_and(is_word))
+                {
+                    at = i + 1;
+                    continue;
+                }
+                at = i + key.len();
+                resume = base + at as u64;
+                count += 1;
+                let hit = (absolute, count);
+                first.get_or_insert(hit);
+                last = Some(hit);
+                if (back && absolute < start) || (!back && absolute >= start && chosen.is_none()) {
+                    chosen = Some(hit)
+                }
+            }
+            pos += 65536;
+        }
+        let (p, n) = chosen
+            .or(if back { last } else { first })
+            .ok_or("No matches in retained bytes")?;
+        Ok((p, n, count))
+    }
+}

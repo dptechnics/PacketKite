@@ -96,8 +96,11 @@ pub fn json(s: &str, pretty: bool, stop: &AtomicBool) -> Result<String, String> 
     let mut quoted = false;
     let mut escape = false;
     let mut last = ' ';
-    let mut out = String::new();
+    let mut out = String::with_capacity(s.len());
     for (i, c) in s.char_indices() {
+        if out.len() > 24 << 20 {
+            return Err("Formatted view exceeds 24 MiB".into());
+        }
         if i % 4096 == 0 {
             check(stop)?
         }
@@ -190,7 +193,7 @@ pub fn children(
     }
     Ok(result)
 }
-pub fn xml(s: &str, stop: &AtomicBool) -> Result<String, String> {
+pub fn validate_xml(s: &str, stop: &AtomicBool) -> Result<bool, String> {
     use xml::reader::XmlEvent::*;
     if s.len() > LIMIT || s.contains("<!DOCTYPE") || s.contains("<!ENTITY") {
         return Err("DTD and entity declarations disabled · XML limit 4 MiB".into());
@@ -234,6 +237,11 @@ pub fn xml(s: &str, stop: &AtomicBool) -> Result<String, String> {
     if roots != 1 {
         return Err("XML requires one root element".into());
     }
+    Ok(mixed)
+}
+pub fn xml(s: &str, stop: &AtomicBool) -> Result<String, String> {
+    let mixed = validate_xml(s, stop)?;
+    let mut level = 0usize;
     // Preserve all source whitespace in mixed content, CDATA and xml:space documents.
     if mixed {
         return Ok(s.to_owned());

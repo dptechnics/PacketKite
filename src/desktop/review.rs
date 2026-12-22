@@ -926,7 +926,7 @@ impl Probe {
   <reading unit="C">21.5</reading>
   <state>online</state>
 </device>"#;
-            let cbor = vec![0xa3, 1, 0x19, 12, 228, 2, 249, 77, 160, 3, 67, 0, 255, 128];
+            let cbor = [b"\xa4\x66device\x69walter-01\x6btemperature\xf9\x4d\x70\x66packet\x44\x00\xff\x80\x12\x67samples\x9f\x18\x7b\x19\x01\xc8\xff".as_slice()].concat();
             let binary = b"PacketKite telemetry\0\x01\x02\x03\xff\x80\x7f\x10".repeat(12);
             let mut b = Body {
                 mode: Mode::Json,
@@ -1012,7 +1012,24 @@ impl Probe {
                 }
                 _ => {}
             }
+            if scene.starts_with("edit-") && std::path::Path::new("disposable.flag").exists() {
+                let text = std::fs::read_to_string("template.json").unwrap();
+                b = Body::source(&text);
+            }
             let (mime, payload) = match scene {
+                "partial" => ("application/octet-stream", vec![65; 2 << 20]),
+                "structured-large" => (
+                    "application/json",
+                    format!(r#"{{"station":"TH-04","notes":"{}"}}"#, "x".repeat(5 << 20))
+                        .into_bytes(),
+                ),
+                "cross" | "selection" => (
+                    "application/octet-stream",
+                    (0..131072).map(|i| i as u8).collect(),
+                ),
+                "xml-tree" => ("application/xml", xml.as_bytes().to_vec()),
+                "expanded" | "linked" | "float" | "byte-string" | "nested" | "small" | "dark"
+                | "wide" | "side" => ("application/cbor", cbor.clone()),
                 "xml-view" => ("application/xml", xml.as_bytes().to_vec()),
                 "binary" => ("application/octet-stream", binary),
                 "large" => ("application/octet-stream", vec![0x41; 100 << 20]),
@@ -1040,6 +1057,11 @@ impl Probe {
             };
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let address = l.local_addr().unwrap();
+            let extra = if scene == "partial" {
+                "Set-Cookie: synthetic=demo\r\n"
+            } else {
+                ""
+            };
             std::thread::spawn(move || {
                 let (mut s, _) = l.accept().unwrap();
                 let mut head = vec![];
@@ -1050,7 +1072,7 @@ impl Probe {
                 }
                 write!(
                     s,
-                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\n{extra}Content-Length: {}\r\n\r\n",
                     payload.len()
                 )
                 .unwrap();
@@ -1071,14 +1093,18 @@ impl Probe {
             .unwrap();
             tab.active = Some(super::Job::spawn(ctx, packetkite::transport::send(plan)));
             tab.viewer.mode = match scene {
-                "tree" => 4,
+                "tree" | "structured-large" | "xml-tree" => 4,
                 "search" => 2,
                 _ => 0,
             };
+            if scene == "cross" || scene == "selection" {
+                tab.viewer.seed_range(scene == "cross")
+            }
             if scene == "search" {
                 tab.viewer.search = true;
                 tab.viewer.key = "Brussels".into();
-                tab.viewer.review_hit(16, 8);
+                tab.viewer
+                    .review_hit(json.find("Brussels").unwrap() as u64, 8);
             }
             self.steps = 1;
             ctx.request_repaint();

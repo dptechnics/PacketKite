@@ -29,6 +29,9 @@ pub(super) struct Viewer {
     pub search: bool,
     pub key: String,
     case: bool,
+    word: bool,
+    count: Option<(u64, u64)>,
+    focus_find: bool,
     hex: bool,
     hit: Option<(u64, usize)>,
     job: Option<Job<Result<Output, String>>>,
@@ -45,12 +48,16 @@ pub(super) struct Viewer {
 enum Output {
     Display(View),
     Found(u64, usize),
+    Counted(u64, usize, u64, u64),
+    Clipboard(String),
     Saved,
 }
 enum View {
     Text(String),
+    Raw(raw::Page),
     Tree(String, Vec<Node>),
     Hex(Vec<u8>),
+    Inspect(Box<inspect::Inspector>),
     Image(egui::ColorImage),
     Error,
 }
@@ -136,6 +143,7 @@ fn decode(
     }
     if mode == 2 {
         let mut b = r.window(base, PAGE + 3)?;
+        let mut start = base as usize;
         let charset = match charset {
             1 => "utf-8",
             2 => "utf-16le",
@@ -169,6 +177,7 @@ fn decode(
             b.truncate(PAGE + extra);
             if base > 0 && b.len() >= 2 && (0xdc00..=0xdfff).contains(&word(&b[..2])) {
                 b.drain(..2);
+                start += 2;
             }
         } else {
             if b.len() > PAGE {
@@ -181,21 +190,37 @@ fn decode(
             if base > 0 {
                 let n = b.iter().take(3).take_while(|v| **v & 192 == 128).count();
                 b.drain(..n);
+                start += n;
             }
         }
-        return data::text(&b, charset).map(View::Text);
+        return Ok(View::Raw(raw::Page {
+            text: data::text(&b, charset)?,
+            start,
+            wide: charset.starts_with("utf-16"),
+        }));
     }
-    if !r.complete() || r.bytes > data::LIMIT as u64 {
+    let limit = if mode == 4 && !mime.contains("xml") && encoding.is_empty() {
+        16 << 20
+    } else {
+        data::LIMIT
+    };
+    if !r.complete() || r.bytes > limit as u64 {
         return Err(
-            "Structured views need complete data up to 4 MiB. Use paged Raw, Hex or Save.".into(),
+            "Structured views need complete data within the size limit (JSON Tree 16 MiB, other views 4 MiB). Use paged Raw, Hex or Save.".into(),
         );
     }
-    let mut bytes = r.window(0, data::LIMIT)?;
+    let mut bytes = r.window(0, limit)?;
     if !encoding.is_empty() && encoding != "identity" {
         bytes = data::decompress(&bytes[..], &encoding, stop)?
     }
     data::check(stop)?;
-    if mode == 6 {
+    if mode == 6 || mode == 4 && mime.contains("cbor") {
+        let rows = packetkite::body::index::cbor(&bytes, mime.contains("cbor-seq"), stop)?;
+        return Ok(View::Inspect(Box::new(inspect::Inspector::new(
+            bytes, rows, false,
+        ))));
+    }
+    if mode == 8 {
         return data::cbor(&bytes, mime.contains("cbor-seq"), stop).map(View::Text);
     }
     if mode == 5 {
@@ -223,7 +248,24 @@ fn decode(
             img.as_raw(),
         )));
     }
-    let text = data::text(&bytes, mime.split("charset=").nth(1).unwrap_or(""))?;
+    if mode == 4
+        && let Ok(source) = std::str::from_utf8(&bytes)
+        && (mime.contains("xml") || source.trim_start().starts_with('<'))
+    {
+        let rows = packetkite::body::index::xml(source, stop)?;
+        return Ok(View::Inspect(Box::new(inspect::Inspector::new(
+            bytes, rows, true,
+        ))));
+    }
+    let charset = mime.split("charset=").nth(1).unwrap_or("");
+    let text = if bytes.starts_with(&[255, 254])
+        || bytes.starts_with(&[254, 255])
+        || charset.starts_with("utf-16")
+    {
+        data::text(&bytes, charset)?
+    } else {
+        String::from_utf8(bytes).map_err(|_| "Invalid UTF-8. Use Hex.")?
+    };
     let s = text.trim_start_matches('\u{feff}');
     if mode == 7 {
         return Ok(View::Text(text));
@@ -243,7 +285,12 @@ fn decode(
             open: false,
         }];
         expand(s, &mut nodes, 0)?;
-        Ok(View::Tree(s.into(), nodes))
+        let start = s.as_ptr() as usize - text.as_ptr() as usize;
+        let len = s.len();
+        let mut text = text;
+        text.truncate(start + len);
+        text.drain(..start);
+        Ok(View::Tree(text, nodes))
     } else {
         data::json(s, true, stop).map(View::Text)
     }
@@ -316,11 +363,49 @@ impl Viewer {
         {
             self.started = Some(std::time::Instant::now())
         }
+        #[cfg(feature = "review")]
+        if self.search
+            && self.count.is_none()
+            && std::env::var("KITE_SCENE").as_deref() == Ok("body-search")
+            && let Ok((pos, n, total)) = r.matches(
+                self.key.as_bytes(),
+                0,
+                false,
+                false,
+                true,
+                &Default::default(),
+            )
+        {
+            self.grid.mark(pos as usize, self.key.len());
+            self.count = Some((n, total))
+        }
         let mime = header(r, "content-type");
         let encoding = header(r, "content-encoding");
         if let Some(res) = done(&mut self.job) {
             match res {
-                Ok(Output::Display(v)) => self.view = Some(v),
+                Ok(Output::Display(v)) => {
+                    self.view = Some(v);
+                    #[cfg(feature = "review")]
+                    if let Some(View::Inspect(t)) = &mut self.view
+                        && let Ok(scene) = std::env::var("KITE_SCENE")
+                    {
+                        t.seed(scene.trim_start_matches("body-"))
+                    }
+                }
+                Ok(Output::Clipboard(s)) => ui.ctx().copy_text(s),
+                Ok(Output::Counted(pos, len, n, total)) => {
+                    self.clear();
+                    self.count = Some((n, total));
+                    self.hit = Some((pos, len));
+                    self.base = pos / PAGE as u64 * PAGE as u64;
+                    self.mode = if self.hex || self.mode == 3 || self.mode == 0 && automatic(r) == 3
+                    {
+                        3
+                    } else {
+                        2
+                    };
+                    self.grid.mark(pos as usize, len)
+                }
                 Ok(Output::Found(pos, len)) => {
                     self.clear();
                     self.base = pos / PAGE as u64 * PAGE as u64;
@@ -331,7 +416,7 @@ impl Viewer {
                     } else {
                         2
                     };
-                    self.grid.mark((pos - self.base) as usize, len)
+                    self.grid.mark(pos as usize, len)
                 }
                 Ok(Output::Saved) => self.message = "Saved".into(),
                 Err(e) => {
@@ -341,12 +426,13 @@ impl Viewer {
             }
         }
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.focus_find = true;
             self.search = true
         }
         let before = self.mode;
         ui.horizontal_wrapped(|ui| {
             for (i, label) in [
-                "Auto", "Pretty", "Raw", "Hex", "Tree", "Image", "CBOR", "Decoded",
+                "Auto", "Pretty", "Raw", "Hex", "Tree", "Image", "CBOR", "Decoded", "Tokens",
             ]
             .iter()
             .enumerate()
@@ -373,7 +459,9 @@ impl Viewer {
                 })
             }
         });
-        if self.mode != before {
+        if self.mode != before && matches!((before, self.mode), (2, 3) | (3, 2)) {
+            self.clear()
+        } else if self.mode != before {
             self.base = self
                 .hit
                 .map_or(0, |(pos, _)| pos / PAGE as u64 * PAGE as u64);
@@ -382,6 +470,9 @@ impl Viewer {
             }
             self.clear();
             self.grid = Default::default();
+            if let Some((pos, len)) = self.hit {
+                self.grid.mark(pos as usize, len)
+            }
         }
         let mode = if self.mode == 0 {
             automatic(r)
@@ -393,6 +484,22 @@ impl Viewer {
                 .on_hover_text(mime);
             if !encoding.is_empty() {
                 ui.weak(format!("Content-Encoding · {encoding}"));
+            }
+            if !r.complete() {
+                ui.weak(format!(
+                    "{} / {} B retained · {}",
+                    r.retained(),
+                    r.bytes,
+                    if r.saved {
+                        "direct download"
+                    } else if r.interrupted.is_some() {
+                        "interrupted"
+                    } else {
+                        "partial · Save original unavailable"
+                    }
+                ));
+            } else if r.spool.is_none() {
+                ui.weak("Complete · RAM");
             }
             if r.spool.is_some() {
                 ui.weak("Temporary file");
@@ -439,7 +546,7 @@ impl Viewer {
                         && pos < r.retained()
                     {
                         self.base = pos / PAGE as u64 * PAGE as u64;
-                        self.grid.jump((pos - self.base) as usize)
+                        self.grid.jump(pos as usize)
                     }
                     if old != self.base {
                         self.clear()
@@ -449,17 +556,40 @@ impl Viewer {
         });
         if self.search {
             ui.horizontal_wrapped(|ui| {
-                ui.add(
+                let field = ui.add(
                     TextEdit::singleline(&mut self.key)
-                        .desired_width(155.)
-                        .hint_text("Search original bytes"),
+                        .desired_width(145.)
+                        .hint_text("Retained bytes"),
                 );
-                ui.checkbox(&mut self.hex, "Hex");
-                ui.checkbox(&mut self.case, "Match case");
+                if std::mem::take(&mut self.focus_find) {
+                    field.request_focus()
+                }
+                let changed = field.changed()
+                    | ui.checkbox(&mut self.hex, "Hex").changed()
+                    | ui.checkbox(&mut self.case, "Match case").changed()
+                    | ui.checkbox(&mut self.word, "Word").changed();
+                if changed {
+                    self.hit = None;
+                    self.count = None;
+                    self.clear()
+                }
+                if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                    self.search = false
+                }
+                let field_active = field.has_focus() || field.lost_focus();
                 for back in [true, false] {
+                    let mods = if back {
+                        Modifiers::SHIFT
+                    } else {
+                        Modifiers::NONE
+                    };
                     if ui
                         .small_button(if back { "Previous match" } else { "Next match" })
                         .clicked()
+                        || ui.input_mut(|i| {
+                            i.consume_key(mods, Key::F3)
+                                || field_active && i.consume_key(mods, Key::Enter)
+                        })
                     {
                         let needle = if self.hex {
                             data::hex(&self.key)
@@ -468,6 +598,7 @@ impl Viewer {
                         };
                         let r = r.clone();
                         let case = self.case || self.hex;
+                        let word = self.word;
                         let pos = self
                             .hit
                             .map_or(if back { r.retained() } else { 0 }, |(p, _)| {
@@ -475,27 +606,76 @@ impl Viewer {
                             });
                         self.run(ui, move |stop| {
                             let key = needle?;
-                            r.find(&key, pos, back, case, &stop)
-                                .map(|p| Output::Found(p, key.len()))
-                        })
+                            r.matches(&key, pos, back, case, word, &stop)
+                                .map(|(p, n, total)| Output::Counted(p, key.len(), n, total))
+                        });
+                        self.message = "Counting retained bytes…".into();
                     }
+                }
+                if let Some((i, n)) = self.count {
+                    ui.strong(format!("{i} / {n}"));
                 }
                 if let Some((pos, _)) = self.hit {
                     ui.weak(format!("Byte {pos}"));
                 }
             });
         }
-        if mode == 3
-            && let Some(View::Hex(b)) = &self.view
-            && ui.small_button("Save selected bytes…").clicked()
-        {
-            let data = self.grid.selection(b);
-            self.run(ui, move |_| {
-                save("selection.bin", |out| {
-                    out.write_all(&data).map_err(|e| e.to_string())
-                })?;
-                Ok(Output::Saved)
-            })
+        let mut selected = None;
+        if matches!(mode, 2 | 3) {
+            let range = self.grid.range(r.retained() as usize);
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Select all").clicked() {
+                    self.grid.mark(0, r.retained() as usize)
+                }
+                if mode == 2 {
+                    if ui
+                        .small_button("Start here")
+                        .on_hover_text("Start selection at page offset")
+                        .clicked()
+                    {
+                        self.grid.jump(self.base as usize)
+                    }
+                    if ui.small_button("Through page").clicked() {
+                        self.grid.anchor = (self.base as usize + PAGE)
+                            .min(r.retained() as usize)
+                            .saturating_sub(1)
+                    }
+                    if ui.small_button("Copy range").clicked() {
+                        self.grid.copy = Some(false)
+                    }
+                    ui.weak(format!("Bytes {}..{}", range.start, range.end));
+                }
+                if ui.small_button("Save selected bytes…").clicked() {
+                    selected = Some(range.clone())
+                }
+            });
+            if let Some(escape) = self.grid.copy.take() {
+                let r = r.clone();
+                let charset = match self.charset {
+                    0 if r.preview.starts_with(&[255, 254]) => 2,
+                    0 if r.preview.starts_with(&[254, 255]) => 3,
+                    x => x,
+                };
+                self.run(ui, move |_| {
+                    if range.len() > if mode == 2 { 1 << 20 } else { 1 << 18 } {
+                        return Err("Clipboard limit · save selected bytes instead".into());
+                    }
+                    let b = r.window(range.start as u64, range.len())?;
+                    Ok(Output::Clipboard(if mode == 2 {
+                        data::text(&b, ["", "utf-8", "utf-16le", "utf-16be"][charset])?
+                    } else {
+                        b.iter()
+                            .map(|b| {
+                                if escape {
+                                    format!("\\x{b:02x}")
+                                } else {
+                                    format!("{b:02X} ")
+                                }
+                            })
+                            .collect()
+                    }))
+                })
+            }
         }
         if self.view.is_none() && self.job.is_none() {
             let r = r.clone();
@@ -543,6 +723,13 @@ impl Viewer {
         }
         let mut formatted = None;
         match self.view.as_mut() {
+            Some(View::Raw(p)) => p.show(
+                ui,
+                &mut self.grid,
+                r.retained() as usize,
+                self.wrap,
+                self.lines,
+            ),
             Some(View::Text(s)) => {
                 let mut start = 0;
                 ui.horizontal_wrapped(|ui| {
@@ -614,7 +801,11 @@ impl Viewer {
                         });
                     });
             }
-            Some(View::Hex(b)) => self.grid.view(ui, b, self.base as usize),
+            Some(View::Hex(b)) => {
+                self.grid
+                    .window(ui, b, self.base as usize, r.retained() as usize)
+            }
+            Some(View::Inspect(t)) => selected = t.show(ui),
             Some(View::Tree(s, nodes)) => {
                 let mut toggle = None;
                 ui.horizontal(|ui| {
@@ -728,6 +919,29 @@ impl Viewer {
         {
             let _ = std::fs::write("panel-us.txt", start.elapsed().as_micros().to_string());
         }
+        if let Some(at) = self.grid.target.take()
+            && matches!(mode, 2 | 3)
+        {
+            let base = at.min((r.retained() as usize).saturating_sub(1)) / PAGE * PAGE;
+            if base as u64 != self.base {
+                self.base = base as u64;
+                self.clear();
+                ui.ctx().request_repaint()
+            }
+        }
+        if let Some(range) = selected {
+            let r = r.clone();
+            if !encoding.is_empty() && matches!(mode, 4 | 6) {
+                self.message = "Offsets refer to decoded bytes. Use Hex for original export.".into()
+            } else {
+                self.run(ui, move |stop| {
+                    save("selection.bin", |out| {
+                        r.export_range(range.start as u64..range.end as u64, out, &stop)
+                    })?;
+                    Ok(Output::Saved)
+                })
+            }
+        }
         if let Some(s) = formatted {
             self.run(ui, move |_| {
                 save("formatted.txt", |out| {
@@ -740,7 +954,16 @@ impl Viewer {
 }
 #[cfg(feature = "review")]
 impl Viewer {
+    pub(super) fn seed_range(&mut self, cross: bool) {
+        self.mode = 3;
+        self.grid.mark(
+            if cross { 16352 } else { 32 },
+            if cross { 96 } else { 50000 },
+        );
+    }
     pub(super) fn review_hit(&mut self, p: u64, n: usize) {
+        self.word = true;
+        self.grid.mark(p as usize, n);
         self.hit = Some((p, n))
     }
 }
@@ -800,14 +1023,14 @@ mod tests {
         assert_eq!(r.preview, gzip);
         let r = fetch(vec![0xa1, 1, 2], "Content-Type: application/octet-stream").await;
         assert_eq!(automatic(&r), 3);
-        assert!(matches!(decode(&r, 6, 0, 0, &stop), Ok(View::Text(_))));
+        assert!(matches!(decode(&r, 6, 0, 0, &stop), Ok(View::Inspect(_))));
         let r = fetch(
             b"<html><script>window.close()</script></html>".to_vec(),
             "Content-Type: text/html",
         )
         .await;
         assert_eq!(automatic(&r), 2);
-        assert!(matches!(decode(&r, 2, 0, 0, &stop), Ok(View::Text(_))));
+        assert!(matches!(decode(&r, 2, 0, 0, &stop), Ok(View::Raw(_))));
     }
     #[tokio::test]
     async fn long_lines_and_binary_windows() {
@@ -821,15 +1044,44 @@ mod tests {
         ] {
             let r = fetch(data, mime).await;
             assert_eq!(automatic(&r), 2);
-            let View::Text(t) = decode(&r, 2, 1 << 20, 0, &stop).unwrap() else {
+            let View::Raw(t) = decode(&r, 2, 1 << 20, 0, &stop).unwrap() else {
                 panic!()
             };
-            assert_eq!(t.len(), PAGE);
+            assert_eq!(t.text.len(), PAGE);
             assert!(decode(&r, 1, 0, 0, &stop).is_err());
             let View::Hex(bytes) = decode(&r, 3, 1 << 20, 0, &stop).unwrap() else {
                 panic!()
             };
-            assert_eq!(bytes, t.as_bytes())
+            assert_eq!(bytes, t.text.as_bytes())
+        }
+    }
+    #[tokio::test]
+    async fn extended_tree_and_scalar_boundaries() {
+        let stop = AtomicBool::new(false);
+        let bytes = format!(r#"{{"k":"{}"}}"#, "x".repeat(5 << 20)).into_bytes();
+        let r = fetch(bytes, "Content-Type: application/json").await;
+        let View::Tree(_, nodes) = decode(&r, 4, 0, 0, &stop).unwrap() else {
+            panic!()
+        };
+        assert_eq!(nodes.len(), 2);
+        for wide in [false, true] {
+            let text = format!("{}😀\r\nend", "x".repeat(if wide { 8191 } else { 16383 }));
+            let (bytes, header) = if wide {
+                (
+                    text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+                    "Content-Type: text/plain; charset=utf-16le",
+                )
+            } else {
+                (text.as_bytes().to_vec(), "Content-Type: text/plain")
+            };
+            let r = fetch(bytes, header).await;
+            let View::Raw(a) = decode(&r, 2, 0, 0, &stop).unwrap() else {
+                panic!()
+            };
+            let View::Raw(b) = decode(&r, 2, PAGE as u64, 0, &stop).unwrap() else {
+                panic!()
+            };
+            assert_eq!(a.text + &b.text, text);
         }
     }
     #[tokio::test]

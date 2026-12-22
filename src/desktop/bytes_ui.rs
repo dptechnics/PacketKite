@@ -4,7 +4,9 @@ use packetkite::body::data;
 #[derive(Default)]
 pub(super) struct GridState {
     pub cursor: usize,
-    anchor: usize,
+    pub anchor: usize,
+    pub target: Option<usize>,
+    pub copy: Option<bool>,
     offset: String,
     input: String,
     overwrite: bool,
@@ -48,6 +50,9 @@ impl GridState {
                 > 1 << 20
         {
             self.history.remove(0);
+            if self.history.is_empty() {
+                self.message = "Change exceeds 1 MiB undo budget".into()
+            }
         }
         self.scroll = true;
     }
@@ -72,11 +77,6 @@ impl GridState {
         self.scroll = true;
         dst.push(c);
         true
-    }
-    pub fn selection(&self, b: &[u8]) -> Vec<u8> {
-        let a = self.cursor.min(self.anchor).min(b.len());
-        let z = self.cursor.max(self.anchor).saturating_add(1).min(b.len());
-        b[a..z].to_vec()
     }
     pub fn mark(&mut self, at: usize, len: usize) {
         self.jump(at);
@@ -106,9 +106,9 @@ impl GridState {
                         self.message = "Use Binary File for larger payloads".into()
                     }
                     Ok(v) if !v.is_empty() => {
+                        self.message.clear();
                         self.apply(b, v, false);
                         changed = true;
-                        self.message.clear()
                     }
                     _ => self.message = "Enter complete hexadecimal pairs".into(),
                 }
@@ -149,12 +149,55 @@ impl GridState {
                 }
             }
         });
+        if ui.memory(|m| m.has_focus(ui.make_persistent_id("byte-focus"))) {
+            if let Some(text) = ui.input(|i| {
+                i.events.iter().find_map(|e| {
+                    if let Event::Paste(v) = e {
+                        Some(v.clone())
+                    } else {
+                        None
+                    }
+                })
+            }) {
+                match data::hex(&text) {
+                    Ok(bytes) if !bytes.is_empty() && bytes.len() + b.len() <= 16 << 20 => {
+                        self.apply(b, bytes, false);
+                        changed = true
+                    }
+                    _ => self.message = "Paste hexadecimal pairs within the edit limit".into(),
+                }
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) && self.cursor > 0 {
+                if self.cursor == self.anchor {
+                    self.jump(self.cursor - 1)
+                }
+                self.apply(b, vec![], true);
+                changed = true
+            }
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Delete))
+                && self.cursor < b.len()
+            {
+                self.apply(b, vec![], true);
+                changed = true
+            }
+            for (key, redo) in [(Key::Z, false), (Key::Y, true)] {
+                if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+                    changed |= self.undo(b, redo)
+                }
+            }
+        }
         self.view(ui, b, 0);
         changed
     }
+    pub fn range(&self, n: usize) -> std::ops::Range<usize> {
+        self.cursor.min(self.anchor).min(n)..self.cursor.max(self.anchor).saturating_add(1).min(n)
+    }
     pub fn view(&mut self, ui: &mut Ui, b: &[u8], base: usize) {
-        self.cursor = self.cursor.min(b.len());
-        self.anchor = self.anchor.min(b.len());
+        self.window(ui, b, base, b.len())
+    }
+    pub fn window(&mut self, ui: &mut Ui, b: &[u8], base: usize, total: usize) {
+        self.cursor = self.cursor.min(total);
+        self.anchor = self.anchor.min(total);
         let cols = if ui.available_width() > 660. {
             16
         } else if ui.available_width() > 345. {
@@ -162,8 +205,43 @@ impl GridState {
         } else {
             4
         };
+        let grid_id = ui.make_persistent_id("byte-focus");
+        ui.interact(ui.min_rect(), grid_id, Sense::focusable_noninteractive());
+        if ui.memory(|m| m.has_focus(grid_id)) {
+            let mods = ui.input(|i| i.modifiers);
+            if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::A)) {
+                self.mark(0, total)
+            }
+            let old = self.cursor;
+            for (k, step) in [
+                (Key::ArrowLeft, -1),
+                (Key::ArrowRight, 1),
+                (Key::ArrowUp, -(cols as isize)),
+                (Key::ArrowDown, cols as isize),
+                (Key::PageDown, 16384),
+                (Key::PageUp, -16384),
+                (Key::Home, -((old % cols) as isize)),
+                (Key::End, (cols - 1 - old % cols) as isize),
+            ] {
+                if ui.input_mut(|i| i.consume_key(mods, k)) {
+                    self.cursor = match k {
+                        Key::Home if mods.command => 0,
+                        Key::End if mods.command => total.saturating_sub(1),
+                        _ => old.saturating_add_signed(step).min(total),
+                    };
+                    if !mods.shift {
+                        self.anchor = self.cursor
+                    }
+                    self.scroll = true;
+                    self.target = Some(self.cursor);
+                }
+            }
+        }
+        let keyboard_copy = ui.memory(|m| m.has_focus(grid_id))
+            && ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Copy)));
         ui.horizontal_wrapped(|ui| {
-            ui.monospace(format!("{:08X}", base + self.cursor));
+            ui.weak(format!("{} B", self.range(total).len()));
+            ui.monospace(format!("{:08X}", self.cursor));
             ui.add(
                 TextEdit::singleline(&mut self.offset)
                     .desired_width(76.)
@@ -171,19 +249,24 @@ impl GridState {
             );
             if ui.button("Go").clicked() {
                 if let Ok(pos) = usize::from_str_radix(self.offset.trim_start_matches("0x"), 16)
-                    && pos >= base
-                    && pos <= base + b.len()
+                    && pos <= total
                 {
-                    self.jump(pos - base)
+                    self.jump(pos);
+                    self.target = Some(pos)
                 } else {
-                    self.message = "Offset outside current window".into()
+                    self.message = "Offset outside body".into()
                 }
             }
             ui.toggle_value(&mut self.show, "Inspector");
             for (name, escape) in [("Copy hex", false), ("Escaped", true)] {
-                if ui.small_button(name).clicked() {
-                    let range = self.cursor.min(self.anchor)
-                        ..(self.cursor.max(self.anchor) + 1).min(b.len());
+                if ui.small_button(name).clicked() || keyboard_copy && !escape {
+                    let absolute = self.range(total);
+                    if absolute.start < base || absolute.end > base + b.len() {
+                        self.copy = Some(escape);
+                        ui.ctx().request_repaint();
+                        continue;
+                    }
+                    let range = absolute.start - base..absolute.end - base;
                     if range.len() > 262144 {
                         self.message = "Select up to 256 KiB".into()
                     } else {
@@ -206,7 +289,10 @@ impl GridState {
         if self.show {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.big, "Big endian");
-                ui.monospace(data::inspect(&b[self.cursor..], !self.big));
+                ui.monospace(data::inspect(
+                    &b[self.cursor.saturating_sub(base).min(b.len())..],
+                    !self.big,
+                ));
             });
         }
         if !self.message.is_empty() {
@@ -214,10 +300,11 @@ impl GridState {
         }
         let mut scroll = ScrollArea::both().id_salt("bytes");
         if std::mem::take(&mut self.scroll) {
-            scroll = scroll.vertical_scroll_offset((self.cursor / cols) as f32 * 21.)
+            scroll = scroll
+                .vertical_scroll_offset((self.cursor.saturating_sub(base) / cols) as f32 * 21.)
         }
         ui.spacing_mut().item_spacing = vec2(0., 2.);
-        scroll.show_rows(ui, 19., 1 + b.len() / cols, |ui, range| {
+        let area = scroll.show_rows(ui, 19., 1 + b.len() / cols, |ui, range| {
             for row in range {
                 let at = row * cols;
                 ui.horizontal(|ui| {
@@ -236,29 +323,19 @@ impl GridState {
                             if i > b.len() {
                                 continue;
                             }
-                            if resp.clicked() {
-                                resp.request_focus();
-                                self.cursor = i;
-                                if !ui.input(|s| s.modifiers.shift) {
-                                    self.anchor = i
-                                }
-                            }
-                            if resp.has_focus() {
-                                for (k, step) in [
-                                    (Key::ArrowLeft, -1),
-                                    (Key::ArrowRight, 1),
-                                    (Key::ArrowUp, -(cols as isize)),
-                                    (Key::ArrowDown, cols as isize),
-                                ] {
-                                    if ui.input_mut(|s| s.consume_key(Modifiers::NONE, k)) {
-                                        self.jump(
-                                            self.cursor.saturating_add_signed(step).min(b.len()),
-                                        )
-                                    }
+                            if resp.clicked()
+                                || (resp.hovered() && ui.input(|s| s.pointer.primary_down()))
+                            {
+                                ui.memory_mut(|m| m.request_focus(grid_id));
+                                self.cursor = base + i;
+                                if !ui.input(|s| s.modifiers.shift)
+                                    && (resp.clicked() || ui.input(|s| s.pointer.primary_pressed()))
+                                {
+                                    self.anchor = self.cursor
                                 }
                             }
                             if (self.cursor.min(self.anchor)..=self.cursor.max(self.anchor))
-                                .contains(&i)
+                                .contains(&(base + i))
                             {
                                 ui.painter()
                                     .rect_filled(rect, 2., ui.visuals().selection.bg_fill);
@@ -285,11 +362,40 @@ impl GridState {
                 });
             }
         });
+        if b.len() < total
+            && area
+                .inner_rect
+                .contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default()))
+        {
+            let delta = ui.input(|i| i.smooth_scroll_delta.y);
+            let y = area.state.clamped_offset().y;
+            if delta < 0.
+                && y + area.inner_rect.height() + 1. >= area.content_size.y
+                && base + b.len() < total
+            {
+                self.target = Some(base + b.len());
+                self.scroll = true
+            }
+            if delta > 0. && y <= 0. && base > 0 {
+                self.target = Some(base - 1)
+            }
+        }
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn across_pages() {
+        let mut g = GridState::default();
+        let mut b = vec![42; 65536];
+        g.mark(16380, 32768);
+        g.apply(&mut b, vec![0, 255], false);
+        assert_eq!(&b[16379..16383], &[42, 0, 255, 42]);
+        assert!(g.undo(&mut b, false));
+        assert_eq!(b, vec![42; 65536]);
+        assert!(g.undo(&mut b, true));
+    }
     #[test]
     fn byte_changes() {
         let mut g = GridState::default();

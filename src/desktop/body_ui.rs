@@ -77,7 +77,15 @@ pub(super) fn highlight(
 }
 #[derive(Default)]
 pub(super) struct Editor {
-    cache: Option<(Arc<Body>, Body)>,
+    #[cfg(feature = "review")]
+    probe: usize,
+    history: History,
+    inspector: Option<Box<super::inspect::Inspector>>,
+    sequence: bool,
+    exact: bool,
+    word: bool,
+    focus_search: bool,
+    cache: Option<(Arc<Body>, Option<Body>)>,
     job: Option<Job<Result<Action, String>>>,
     stop: Arc<AtomicBool>,
     pending: Option<Mode>,
@@ -103,6 +111,7 @@ enum Action {
     Report(String),
     Bind(usize, String, String),
     Inspect(String),
+    Tree(Vec<packetkite::body::index::Item>),
 }
 impl Drop for Editor {
     fn drop(&mut self) {
@@ -148,31 +157,54 @@ impl Editor {
         } {
             self.stop.store(true, Ordering::Relaxed);
             self.job = None;
+            self.history = History::default();
             self.grid = Default::default();
+            self.inspector = None;
             self.diagnostic.clear();
             self.page = 0;
             self.pending = None;
-            self.cache = d.body.clone().map(|b| (b, Body::default()));
+            self.cache = d.body.clone().map(|b| (b, Some(Body::default())));
             if let Some(src) = d.body.clone() {
                 if src.lazy.is_some() {
                     self.run(ui, move |_| src.open().map(Action::Opened))
                 } else {
-                    self.cache = Some((src.clone(), (*src).clone()))
+                    self.cache = Some((src, None))
                 }
             }
         }
-        let mut b = self.cache.take().map(|(_, b)| b).unwrap_or_default();
+        // Drop the editor identity reference before testing uniqueness.
+        let working = self.cache.take().and_then(|(_, b)| b);
+        let mut b = if let Some(b) = working {
+            b
+        } else if let Some(src) = d.body.as_mut() {
+            if let Some(unique) = Arc::get_mut(src) {
+                std::mem::take(unique)
+            } else {
+                (**src).clone()
+            }
+        } else {
+            Body::default()
+        };
         if let Some(result) = done(&mut self.job) {
             match result {
                 Err(e) => self.message = e,
                 Ok(Action::Report(s)) => self.message = s,
                 Ok(Action::Opened(v)) => b = v,
                 Ok(Action::Replace(v)) => {
+                    self.history = History::default();
                     b = v;
                     changed = true;
                     self.grid = Default::default();
+                    self.inspector = None;
                     self.diagnostic.clear();
                     self.page = 0
+                }
+                Ok(Action::Tree(rows)) => {
+                    self.inspector = Some(Box::new(super::inspect::Inspector::new(
+                        vec![],
+                        rows,
+                        false,
+                    )))
                 }
                 Ok(Action::Inspect(s)) => {
                     self.diagnostic = s;
@@ -197,7 +229,7 @@ impl Editor {
                     self.job = None;
                 }
             });
-            self.cache = d.body.clone().map(|src| (src, b));
+            self.publish(d, b, false);
             return false;
         }
         let mut next = b.mode;
@@ -257,6 +289,7 @@ impl Editor {
             }
             if ok {
                 if !b.mode.compatible(m) {
+                    self.history = History::default();
                     b = Body::default();
                     if m == Mode::File {
                         b.rows.push(Field {
@@ -271,6 +304,7 @@ impl Editor {
                 self.page = 0;
                 self.grid = Default::default();
                 self.message.clear();
+                self.inspector = None;
                 self.diagnostic.clear();
             }
         }
@@ -307,11 +341,26 @@ impl Editor {
             _ => changed |= self.source(ui, &mut b),
         }
         if changed {
-            d.body = (b.mode != Mode::None).then(|| Arc::new(b.clone()));
+            self.inspector = None;
             self.diagnostic.clear();
         }
-        self.cache = d.body.clone().map(|src| (src, b));
+        self.publish(d, b, changed);
         changed
+    }
+    fn publish(&mut self, d: &mut Draft, b: Body, changed: bool) {
+        if changed {
+            d.body = (b.mode != Mode::None).then(|| Arc::new(b));
+            self.cache = d.body.clone().map(|src| (src, None));
+        } else if let Some(src) = d.body.as_mut() {
+            if src.lazy.is_none()
+                && let Some(unique) = Arc::get_mut(src)
+            {
+                *unique = b;
+                self.cache = Some((src.clone(), None));
+            } else {
+                self.cache = Some((src.clone(), Some(b)));
+            }
+        }
     }
     fn rows(&mut self, ui: &mut Ui, b: &mut Body, owner: &Path) -> bool {
         let mut changed = false;
@@ -434,6 +483,25 @@ impl Editor {
         changed
     }
     fn binary(&mut self, ui: &mut Ui, b: &mut Body) -> bool {
+        if let Some(tree) = self.inspector.as_mut() {
+            if ui.button("Back to byte editor").clicked() {
+                self.inspector = None;
+                return false;
+            }
+            // Lend the editable allocation to the read-only inspector for this frame.
+            let save = tree.borrow_view(ui, &mut b.bytes);
+            if let Some(range) = save {
+                let bytes = b.bytes[range].to_vec();
+                self.run(ui, move |_| {
+                    super::viewer::save("selection.bin", |out| {
+                        use std::io::Write;
+                        out.write_all(&bytes).map_err(|e| e.to_string())
+                    })?;
+                    Ok(Action::Report("Saved".into()))
+                })
+            }
+            return false;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.weak("Embedded");
             if ui
@@ -473,10 +541,21 @@ impl Editor {
                     Ok(Action::Report("Saved".into()))
                 })
             }
+            if b.mode == Mode::Cbor {
+                ui.checkbox(&mut self.sequence, "Sequence");
+                if ui.button("Tree").clicked() {
+                    let sequence = self.sequence;
+                    let bytes = b.bytes.clone();
+                    self.run(ui, move |stop| {
+                        packetkite::body::index::cbor(&bytes, sequence, &stop).map(Action::Tree)
+                    })
+                }
+            }
             if b.mode == Mode::Cbor && ui.button("Decode").clicked() {
+                let sequence = self.sequence;
                 let bytes = b.bytes.clone();
                 self.run(ui, move |stop| {
-                    data::cbor(&bytes, false, &stop).map(Action::Inspect)
+                    data::cbor(&bytes, sequence, &stop).map(Action::Inspect)
                 })
             }
         });
@@ -509,6 +588,7 @@ impl Editor {
                         }),
                     )
                     .on_hover_text("Diagnostic subset · {1: h'00ff', 2: [true, null], 3: 42(5)}");
+                    ui.weak("Re-encoding can change widths and wire bytes.");
                     if ui.button("Encode & replace").clicked() {
                         match encode(self.kind, &self.compose) {
                             Ok(bytes) => {
@@ -573,6 +653,7 @@ impl Editor {
         if ui.rect_contains_pointer(ui.max_rect())
             && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F))
         {
+            self.focus_search = true;
             self.search = true
         }
         ui.horizontal_wrapped(|ui| {
@@ -597,6 +678,14 @@ impl Editor {
                                     "Template · validate after substitution. No secrets requested."
                                         .into(),
                                 ));
+                            }
+                            if action == "Validate"
+                                && snapshot.mode != Mode::Xml
+                                && !input.trim().is_empty()
+                            {
+                                serde_json::from_str::<&serde_json::value::RawValue>(input)
+                                    .map_err(|e| format!("JSON · {e}"))?;
+                                return Ok(Action::Report("Valid syntax".into()));
                             }
                             let out = if snapshot.mode == Mode::Xml {
                                 data::xml(input, &stop)?
@@ -627,39 +716,29 @@ impl Editor {
         });
         if self.search {
             ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    TextEdit::singleline(&mut self.find)
-                        .desired_width(105.)
-                        .hint_text("Find"),
-                );
-                ui.add(
-                    TextEdit::singleline(&mut self.replace)
-                        .desired_width(105.)
-                        .hint_text("Replace"),
-                );
-                if !self.find.is_empty() {
-                    if ui.button("Find").clicked() {
-                        let from = self
-                            .found
-                            .map_or(0, |p| b.text.ceil_char_boundary((p + 1).min(b.text.len())));
-                        self.found = b.text[from..]
-                            .find(&self.find)
-                            .map(|p| p + from)
-                            .or_else(|| b.text.find(&self.find));
-                        self.jump = self.found;
-                        self.message = if self.found.is_none() {
-                            "No match".into()
-                        } else {
-                            String::new()
-                        }
+                let field=ui.add(TextEdit::singleline(&mut self.find).desired_width(105.).hint_text("Find"));
+                if std::mem::take(&mut self.focus_search){field.request_focus()}
+                if field.changed()|ui.checkbox(&mut self.exact,"Match case").changed()|ui.checkbox(&mut self.word,"Word").changed(){self.found=None}
+                let active=field.has_focus()||field.lost_focus();
+                ui.add(TextEdit::singleline(&mut self.replace).desired_width(105.).hint_text("Replace"));
+                if active&&ui.input_mut(|i|i.consume_key(Modifiers::NONE,Key::Escape)){self.search=false}
+                if !self.find.is_empty(){
+                  for reverse in [true,false]{
+                    let mods=if reverse{Modifiers::SHIFT}else{Modifiers::NONE};
+                    if ui.small_button(if reverse{"Previous"}else{"Next"}).clicked()||ui.input_mut(|i|i.consume_key(mods,Key::F3)||active&&i.consume_key(mods,Key::Enter)){
+                       let m=search_text(&b.text,&self.find,self.exact,self.word,self.found,reverse);
+                       self.found=m.map(|v|v.0);self.jump=self.found;
+                       self.message=m.map_or_else(||"No match".into(),|(_,i,n)|format!("{i} / {n} matches"));
                     }
-                    if ui.button("Replace all").clicked() {
+                  }
+                    if ui.button("Replace all exact").on_hover_text("Replace every literal case-sensitive occurrence, regardless of search filters").clicked() {
                         let n = b.text.matches(&self.find).count();
                         if b.text
                             .len()
                             .saturating_add(n.saturating_mul(self.replace.len()))
                             <= 16 << 20
                         {
+                            self.history = History::default();
                             b.text = b.text.replace(&self.find, &self.replace);
                             changed = true
                         } else {
@@ -674,6 +753,24 @@ impl Editor {
     }
     fn text_area(&mut self, ui: &mut Ui, s: &mut String) -> bool {
         const PAGE: usize = 16384;
+        let focused = ui.memory(|m| m.has_focus(ui.make_persistent_id(("source", self.page))));
+        let mut applied = false;
+        ui.horizontal(|ui| {
+            for (redo, name, key) in [(false, "Undo", Key::Z), (true, "Redo", Key::Y)] {
+                if (ui.small_button(name).clicked()
+                    || focused
+                        && ui.input_mut(|i| {
+                            i.consume_key(Modifiers::COMMAND, key)
+                                || redo
+                                    && i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z)
+                        }))
+                    && let Some(at) = self.history.step(s, redo)
+                {
+                    self.jump = Some(at);
+                    applied = true
+                }
+            }
+        });
         if let Some(at) = self.jump {
             self.page = at / PAGE
         }
@@ -696,6 +793,31 @@ impl Editor {
         let a = s.floor_char_boundary(self.page * PAGE);
         let z = s.floor_char_boundary(((self.page + 1) * PAGE).min(s.len()));
         let mut t = s[a..z].to_owned();
+        #[cfg(feature = "review")]
+        let edit_probe = std::env::var("KITE_SCENE").is_ok_and(|v| v.starts_with("body-edit-"))
+            && std::path::Path::new("disposable.flag").exists()
+            && self.probe < 25;
+        #[cfg(feature = "review")]
+        let timer = std::time::Instant::now();
+        #[cfg(feature = "review")]
+        if edit_probe
+            && self.probe > 0
+            && let Some(i) = if self.probe == 3 {
+                t.rfind(['x', 'y', '0', '1'])
+            } else {
+                t.find(['x', 'y', '0', '1'])
+            }
+        {
+            t.replace_range(
+                i..i + 1,
+                match t.as_bytes()[i] {
+                    b'x' => "y",
+                    b'0' => "1",
+                    b'1' => "0",
+                    _ => "x",
+                },
+            );
+        }
         let id = ui.make_persistent_id(("source", self.page));
         if let Some(at) = self.jump.take() {
             let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -743,6 +865,9 @@ impl Editor {
                         .desired_width(ui.available_width().max(180.))
                         .layouter(&mut lay)
                         .show(ui);
+                    let mut state = out.state;
+                    state.clear_undoer();
+                    state.store(ui.ctx(), id);
                     changed = out.response.changed();
                     if let Some(cur) = out.cursor_range {
                         let pos = t
@@ -774,10 +899,37 @@ impl Editor {
                     }
                 });
             });
+        #[cfg(feature = "review")]
+        if edit_probe {
+            changed |= self.probe > 0;
+        }
         if changed {
+            if !self.history.record(a, &s[a..z], &t) {
+                self.message = "Large replacement exceeds the 4 MiB undo budget".into()
+            }
             s.replace_range(a..z, &t)
         }
-        changed
+        #[cfg(feature = "review")]
+        if edit_probe {
+            use std::io::Write;
+            let elapsed = timer.elapsed().as_micros();
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open("edits.csv")
+            {
+                let _ = writeln!(f, "{},{a},{elapsed}", self.probe);
+            }
+            self.probe += 1;
+            self.page = match self.probe {
+                1 => 0,
+                2 => s.len() / 2 / PAGE,
+                3 => s.len().saturating_sub(16) / PAGE,
+                _ => 0,
+            };
+            ui.ctx().request_repaint();
+        }
+        changed || applied
     }
 }
 fn encode(kind: u8, s: &str) -> Result<Vec<u8>, String> {
@@ -846,4 +998,194 @@ fn pair_hint(prefix: &str, tail: &str) -> Option<String> {
         }
     }
     Some("  No pair on page".into())
+}
+
+#[derive(Default)]
+struct History {
+    past: Vec<Delta>,
+    future: Vec<Delta>,
+}
+struct Delta {
+    at: usize,
+    old: String,
+    new: String,
+}
+impl History {
+    fn record(&mut self, base: usize, old: &str, new: &str) -> bool {
+        if old == new {
+            return true;
+        }
+        let start = old.floor_char_boundary(
+            old.bytes()
+                .zip(new.bytes())
+                .take_while(|(a, b)| a == b)
+                .count(),
+        );
+        let mut tail = old[start..]
+            .bytes()
+            .rev()
+            .zip(new[start..].bytes().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+            tail -= 1
+        }
+        let before = &old[start..old.len() - tail];
+        let after = &new[start..new.len() - tail];
+        self.future.clear();
+        if before.len() + after.len() > 4 << 20 {
+            self.past.clear();
+            return false;
+        }
+        self.past.push(Delta {
+            at: base + start,
+            old: before.into(),
+            new: after.into(),
+        });
+        while self.past.len() > 256
+            || self
+                .past
+                .iter()
+                .map(|d| d.old.len() + d.new.len())
+                .sum::<usize>()
+                > 4 << 20
+        {
+            self.past.remove(0);
+        }
+        true
+    }
+    fn step(&mut self, text: &mut String, redo: bool) -> Option<usize> {
+        let (from, to) = if redo {
+            (&mut self.future, &mut self.past)
+        } else {
+            (&mut self.past, &mut self.future)
+        };
+        let d = from.pop()?;
+        let (old, new) = if redo {
+            (&d.old, &d.new)
+        } else {
+            (&d.new, &d.old)
+        };
+        let span = d.at..d.at + old.len();
+        if text.get(span.clone()) != Some(old) {
+            return None;
+        }
+        text.replace_range(span, new);
+        let cursor = d.at + new.len();
+        to.push(d);
+        Some(cursor)
+    }
+}
+fn search_text(
+    s: &str,
+    key: &str,
+    exact: bool,
+    word: bool,
+    previous: Option<usize>,
+    back: bool,
+) -> Option<(usize, usize, usize)> {
+    if key.is_empty() || key.len() > 8192 {
+        return None;
+    }
+    let mut first = None;
+    let mut last = None;
+    let mut selected = None;
+    let mut n = 0;
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut offset = 0;
+    let mut begin = 0usize;
+    for block in s.as_bytes().chunks(65536) {
+        let end = (offset + block.len() + key.len() - 1).min(s.len());
+        let mut bytes = std::borrow::Cow::Borrowed(&s.as_bytes()[offset..end]);
+        let mut needle = std::borrow::Cow::Borrowed(key.as_bytes());
+        if !exact {
+            bytes.to_mut().make_ascii_lowercase();
+            needle.to_mut().make_ascii_lowercase()
+        }
+        let skip = begin.saturating_sub(offset);
+        for pos in memchr::memmem::find_iter(&bytes[skip..], &needle) {
+            let pos = pos + skip;
+            if pos >= block.len() {
+                break;
+            }
+            let at = pos + offset;
+            if at < begin
+                || word
+                    && (s[..at].chars().next_back().is_some_and(is_word)
+                        || s[at + key.len()..].chars().next().is_some_and(is_word))
+            {
+                continue;
+            }
+            begin = at + key.len();
+            n += 1;
+            first.get_or_insert((at, n));
+            last = Some((at, n));
+            if back && previous.is_none_or(|i| at < i)
+                || !back && selected.is_none() && previous.is_none_or(|i| at > i)
+            {
+                selected = last
+            }
+        }
+        offset += block.len()
+    }
+    selected
+        .or(if back { last } else { first })
+        .map(|(i, k)| (i, k, n))
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[test]
+    fn search_counts() {
+        let s = format!("{}test Tester TEST", " ".repeat(65534));
+        assert_eq!(
+            search_text(&s, "Test", false, true, None, false),
+            Some((65534, 1, 2))
+        );
+        assert_eq!(
+            search_text(&s, "Test", false, true, Some(65534), true),
+            Some((65546, 2, 2))
+        );
+        assert_eq!(search_text(&s, "Test", true, true, None, false), None)
+    }
+    #[test]
+    fn publishing_preserves_snapshot() {
+        let mut editor = Editor::default();
+        let mut draft = Draft::default();
+        let mut b = Body {
+            mode: Mode::Json,
+            text: "1".repeat(1 << 20),
+            ..Default::default()
+        };
+        let ptr = b.text.as_ptr();
+        editor.publish(&mut draft, b, true);
+        assert_eq!(draft.body.as_ref().unwrap().text.as_ptr(), ptr);
+        let snapshot = draft.clone();
+        b = draft.body.as_ref().unwrap().open().unwrap();
+        b.text.replace_range(0..1, "2");
+        editor.publish(&mut draft, b, true);
+        assert!(snapshot.body.unwrap().text.starts_with('1'));
+        assert!(draft.body.unwrap().text.starts_with('2'))
+    }
+    #[test]
+    fn ranges() {
+        let mut s = "x".repeat(16383);
+        s.push_str("😀z");
+        let mut h = History::default();
+        for _ in 0..400 {
+            h.record(16383, "😀z", "😁z");
+            s.replace_range(16383.., "😁z");
+            h.step(&mut s, false).unwrap();
+            assert!(s.ends_with("😀z"));
+            h.step(&mut s, true).unwrap();
+            assert!(s.ends_with("😁z"));
+            h.step(&mut s, false).unwrap();
+        }
+        let paste = "a".repeat(1 << 20);
+        h.record(0, "", &paste);
+        s.insert_str(0, &paste);
+        h.step(&mut s, false).unwrap();
+        assert_eq!(s.len(), 16388);
+    }
 }
