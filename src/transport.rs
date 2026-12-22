@@ -333,8 +333,13 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
                         }
                     } else if !reply.sensitive && reply.bytes + data.len() as u64 > PREVIEW as u64 {
                         if reply.bytes <= PREVIEW as u64
-                            && (reply.preview.len() as u64 != reply.bytes
-                                || hops::sensitive(&String::from_utf8_lossy(&reply.preview)))
+                            && (reply.preview.len() as u64 != reply.bytes || {
+                                let mut prefix = reply.preview.clone();
+                                prefix.extend_from_slice(
+                                    &data[..data.len().min(PREVIEW + 32 - prefix.len())],
+                                );
+                                hops::sensitive(&String::from_utf8_lossy(&prefix))
+                            })
                         {
                             reply.sensitive = true
                         } else {
@@ -376,6 +381,9 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     }
     reply.sensitive |= hops::sensitive(&reply.headers)
         || hops::sensitive(&String::from_utf8_lossy(&reply.preview));
+    if reply.sensitive {
+        reply.spool = None;
+    }
     if reply.interrupted.is_none() {
         driver.recycle();
     }

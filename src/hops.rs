@@ -27,6 +27,19 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
     loop {
         let mut req = template.clone();
         let mut url = Url::parse(&req.uri().to_string()).map_err(|_| "Invalid HTTP destination")?;
+        private |= url.path().to_ascii_lowercase().split('/').any(|s| {
+            matches!(
+                s,
+                "login"
+                    | "signin"
+                    | "token"
+                    | "session"
+                    | "oauth"
+                    | "auth"
+                    | "authorize"
+                    | "password"
+            )
+        }) || url.query_pairs().any(|(k, _)| sensitive(&k));
         if let Some((key, value)) = &opts.query {
             if url.query_pairs().any(|(k, _)| k == key.as_str()) {
                 return Err("Query already contains the API key name".into());
@@ -130,7 +143,7 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
                     entity
                         .replay
                         .as_deref()
-                        .ok_or("File upload cannot automatically replay a Digest challenge")?,
+                        .ok_or("File upload cannot automatically replay a Digest challenge. Use a pre-authorized endpoint or a replayable in-memory body.")?,
                 ),
                 template.method().as_str().into(),
             );
@@ -150,7 +163,7 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
             && let Some(location) = headers.get(header::LOCATION)
         {
             if opts.body.is_some() {
-                return Err("Redirect paused. Review before resending a body.".into());
+                return Err("Redirect paused. Resending can repeat the operation and expose the body to another origin. Verify the destination before sending manually.".into());
             }
             if redirects == 5 {
                 return Err("Stopped after five redirects".into());
@@ -194,19 +207,6 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
             redirects += 1;
             continue;
         }
-        private |= url.path().to_ascii_lowercase().split('/').any(|s| {
-            matches!(
-                s,
-                "login"
-                    | "signin"
-                    | "token"
-                    | "session"
-                    | "oauth"
-                    | "auth"
-                    | "authorize"
-                    | "password"
-            )
-        }) || url.query_pairs().any(|(k, _)| sensitive(&k));
         return Ok((
             response,
             tls,

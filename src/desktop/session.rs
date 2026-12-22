@@ -162,6 +162,42 @@ fn valid(name: &str) -> bool {
     name.strip_prefix("preview-")
         .is_some_and(|s| s.len() == 20 && s.bytes().all(|c| c.is_ascii_alphanumeric()))
 }
+// A matching filename alone is never evidence of session ownership.
+// Ignore drafts while reading the previous manifest to keep cleanup bounded.
+fn owned_previews(dir: &Path) -> HashSet<String> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        version: u32,
+        tabs: Vec<Ref>,
+    }
+    #[derive(Deserialize)]
+    struct Ref {
+        body: Option<Body>,
+    }
+    let Ok(file) = regular(&dir.join("session.json")) else {
+        return HashSet::new();
+    };
+    let Ok(previous) = serde_json::from_reader::<_, Manifest>(std::io::BufReader::new(
+        file.take(MAX_MANIFEST as u64 + 1),
+    )) else {
+        return HashSet::new();
+    };
+    if previous.version != 1 {
+        return HashSet::new();
+    }
+    previous
+        .tabs
+        .into_iter()
+        .filter_map(|r| r.body)
+        .filter(|b| {
+            valid(&b.file)
+                && b.meta.stored <= transport::PREVIEW
+                && fs::symlink_metadata(dir.join(&b.file))
+                    .is_ok_and(|m| m.is_file() && m.len() == b.meta.stored as u64)
+        })
+        .map(|b| b.file)
+        .collect()
+}
 impl Body {
     fn load(&self, dir: &Path) -> Result<Arc<Reply>, String> {
         if !valid(&self.file) {
@@ -212,6 +248,7 @@ fn publish_with(
     if !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
         return Err("Invalid session directory".into());
     }
+    let previous = owned_previews(dir);
     let private = responses_disabled(dir)?;
     let mut staged = vec![];
     let mut used = HashSet::new();
@@ -284,16 +321,8 @@ fn publish_with(
             ..Default::default()
         });
     }
-    if let Ok(files) = fs::read_dir(dir) {
-        for entry in files.flatten() {
-            if let Some(name) = entry.file_name().to_str()
-                && valid(name)
-                && !used.contains(name)
-                && entry.file_type().is_ok_and(|t| t.is_file())
-            {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
+    for name in previous.difference(&used) {
+        let _ = fs::remove_file(dir.join(name));
     }
     Ok(())
 }
@@ -813,6 +842,15 @@ mod tests {
         assert!(!preview.exists());
     }
 
+    #[test]
+    fn unrelated_preview_name_survives_publication_and_clear() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("preview-abcdefghijklmnopqrst");
+        fs::write(&other, b"unrelated").unwrap();
+        publish(dir.path(), Snapshot::default(), true, Default::default()).unwrap();
+        change_privacy(dir.path(), Default::default(), true, false).unwrap();
+        assert_eq!(fs::read(other).unwrap(), b"unrelated")
+    }
     #[tokio::test]
     async fn failed_quit_keeps_the_window_and_draft() {
         let dir = tempfile::tempdir().unwrap();
@@ -1034,21 +1072,14 @@ fn change_privacy(
     }
     if clear {
         let manifest = dir.join("session.json");
+        for name in owned_previews(dir) {
+            fs::remove_file(dir.join(name))
+                .map_err(|_| "Some previews could not be removed. Retry Clear.")?
+        }
         if manifest.try_exists().map_err(|e| e.to_string())? {
             fs::remove_file(manifest).map_err(|e| e.to_string())?
         }
         extra.clear();
-        if dir.exists() {
-            for item in fs::read_dir(dir).map_err(|e| e.to_string())? {
-                let entry = item.map_err(|e| e.to_string())?;
-                if entry.file_name().to_str().is_some_and(valid)
-                    && entry.file_type().is_ok_and(|t| t.is_file())
-                {
-                    fs::remove_file(entry.path())
-                        .map_err(|_| "Some previews could not be removed. Retry Clear.")?
-                }
-            }
-        }
     } else {
         let path = dir.join("no-responses");
         if disabled {
