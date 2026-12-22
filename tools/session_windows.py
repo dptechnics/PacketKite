@@ -9,13 +9,14 @@ import sys
 import time
 import workspace_windows as win
 
-bodies = "--bodies" in sys.argv
+refine = "--refine" in sys.argv
+bodies = "--bodies" in sys.argv or refine
 tls = "--tls" in sys.argv or bodies
 access = tls or "--access" in sys.argv
-out = Path("measurements/bodies" if bodies else "measurements/tls" if tls else "measurements/access" if access else "measurements/session")
+out = Path("measurements/bodies-1" if refine else "measurements/bodies" if bodies else "measurements/tls" if tls else "measurements/access" if access else "measurements/session")
 out.mkdir(parents=True, exist_ok=True)
 prod = win.root
-review = Path(".local/m2e" if bodies else ".local/m2d" if tls else ".local/m2c" if access else ".local/m2b").resolve()
+review = Path(".local/m2e1" if refine else ".local/m2e" if bodies else ".local/m2d" if tls else ".local/m2c" if access else ".local/m2b").resolve()
 base = win.private
 (base / "disposable.flag").touch()
 (base / ".local").mkdir()
@@ -94,6 +95,8 @@ def setup(data, count=0, size=0, scene=""):
                 doc["layout"]["ratios"]=[.38 if scene in ("body-pretty","body-tree","body-xml-view","body-raw","body-binary","body-cbor-view","body-image","body-search","body-large") else .61,.5]
                 if scene=="body-wide":
                     doc["layout"].update(size=[1600,950])
+            if refine and not scene.startswith("body-edit") and scene != "body-cbor":
+                doc["layout"]["ratios"] = [.28,.5]
             if scene in ("small-tls","body-small"):
                 doc["layout"].update(size=[1024,700],hidden=True)
         doc["tabs"].append(copy.deepcopy(doc["tabs"][0]))
@@ -142,12 +145,33 @@ def capture(data):
                   "mtls-tls","hybrid-tls","failure-tls","warning-tls","dark-tls","small-tls")
     if bodies:
         scenes = ["body-"+s for s in "json error xml text form multipart file hex inspector graphql cbor pretty tree xml-view raw binary cbor-view image search large side dark small wide".split()]
+    if refine:
+        scenes = ["body-"+s for s in "edit-json1 edit-json10 edit-json50 edit-text10 edit-text50 edit-xml10 edit-hex10 edit-many selection cross search expanded linked float byte-string nested cbor xml-tree structured-large partial direct dark small wide side".split()]
     panel_times = []
+    desktop = []
+    edits = []
     for scene in scenes:
         setup(data, size=0 if access else 1, scene=scene)
+        if refine and scene.startswith("body-edit-"):
+            shutil.copyfile(Path(".local/ownership") / scene[10:],base/"template.json")
+        start = time.perf_counter()
         process = win.launch("packetkite", KITE_SCENE=scene)
         image = base / ".local/capture.png"
         try:
+            if refine:
+                samples = []
+                first = None
+                while not image.exists() and time.perf_counter()-start < 12:
+                    if process.poll() is not None:
+                        raise RuntimeError((scene,process.returncode))
+                    samples.append(win.mem(process))
+                    if first is None and (base/"edits.csv").exists():
+                        first = round(1000*(time.perf_counter()-start),3)
+                    time.sleep(.003)
+                desktop.append([scene,first,max(v[0] for v in samples),max(v[1] for v in samples),*samples[-1][:2]])
+                if (base/"edits.csv").exists():
+                    edits.extend([[scene,*row] for row in csv.reader((base/"edits.csv").read_text().splitlines())])
+                    (base/"edits.csv").unlink()
             await_file(image, process)
             time.sleep(.25)
             shutil.copyfile(image, out / f"{scene}.png")
@@ -164,6 +188,11 @@ def capture(data):
                 process.communicate()
             else:
                 assert win.stop(process) == 0
+    if refine:
+        with (out/"desktop.csv").open("w",newline="") as stream:
+            csv.writer(stream).writerows([["scene","first_editor_ms","peak_ws","peak_commit","last_ws","last_commit"],*desktop])
+        with (out/"edits.csv").open("w",newline="") as stream:
+            csv.writer(stream).writerows([["scene","step","start","editor_us"],*edits])
     if tls:
         with (out / "panel.csv").open("w", newline="") as stream:
             csv.writer(stream).writerows([("scene","elapsed_us"),*panel_times])
