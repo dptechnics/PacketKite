@@ -44,6 +44,14 @@ impl Writer {
             self.fail();
             return;
         }
+        #[cfg(test)]
+        if crate::transport::FULL_AFTER
+            .try_with(|n| self.budget.0 >= *n as u64)
+            .unwrap_or(false)
+        {
+            self.fail();
+            return;
+        }
         self.budget.0 += add;
         if first {
             let Ok(Ok(file)) = tokio::task::spawn_blocking(tempfile::tempfile).await else {

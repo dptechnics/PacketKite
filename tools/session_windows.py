@@ -9,14 +9,15 @@ import sys
 import time
 import workspace_windows as win
 
-refine = "--refine" in sys.argv
+final = "--final" in sys.argv
+refine = "--refine" in sys.argv or final
 bodies = "--bodies" in sys.argv or refine
 tls = "--tls" in sys.argv or bodies
 access = tls or "--access" in sys.argv
-out = Path("measurements/bodies-1" if refine else "measurements/bodies" if bodies else "measurements/tls" if tls else "measurements/access" if access else "measurements/session")
+out = Path("measurements/bodies-1-final" if final else "measurements/bodies-1" if refine else "measurements/bodies" if bodies else "measurements/tls" if tls else "measurements/access" if access else "measurements/session")
 out.mkdir(parents=True, exist_ok=True)
 prod = win.root
-review = Path(".local/m2e1" if refine else ".local/m2e" if bodies else ".local/m2d" if tls else ".local/m2c" if access else ".local/m2b").resolve()
+review = Path(".local/m2e-final" if final else ".local/m2e1" if refine else ".local/m2e" if bodies else ".local/m2d" if tls else ".local/m2c" if access else ".local/m2b").resolve()
 base = win.private
 (base / "disposable.flag").touch()
 (base / ".local").mkdir()
@@ -95,7 +96,7 @@ def setup(data, count=0, size=0, scene=""):
                 doc["layout"]["ratios"]=[.38 if scene in ("body-pretty","body-tree","body-xml-view","body-raw","body-binary","body-cbor-view","body-image","body-search","body-large") else .61,.5]
                 if scene=="body-wide":
                     doc["layout"].update(size=[1600,950])
-            if refine and not scene.startswith("body-edit") and scene != "body-cbor":
+            if refine and not scene.startswith("body-edit") and scene not in ("body-cbor","body-request-range","body-oversized","body-save-failure"):
                 doc["layout"]["ratios"] = [.28,.5]
             if scene in ("small-tls","body-small"):
                 doc["layout"].update(size=[1024,700],hidden=True)
@@ -149,6 +150,8 @@ def capture(data):
         scenes = ["body-"+s for s in "edit-json1 edit-json10 edit-json50 edit-text10 edit-text50 edit-xml10 edit-hex10 edit-many selection cross search expanded linked float byte-string nested cbor xml-tree structured-large partial direct dark small wide side".split()]
     panel_times = []
     desktop = []
+    if final:
+        scenes=["body-"+s for s in "edit-json1 edit-json10 edit-json50 edit-many request-range selection unicode structured linked oversized partial failure progress save-failure".split()]
     edits = []
     for scene in scenes:
         setup(data, size=0 if access else 1, scene=scene)

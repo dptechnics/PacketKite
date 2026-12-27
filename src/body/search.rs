@@ -129,7 +129,8 @@ mod tests {
                 |r| hits.push(r),
             )
             .unwrap();
-            assert_eq!(hits, [65535..65535 + input.len()]);
+            assert_eq!(hits.len(), 1);
+            assert_eq!(hits[0], 65535..65535 + input.len());
         }
     }
 }

@@ -20,6 +20,8 @@ use tokio::{
 };
 use tokio_rustls::TlsConnector;
 
+#[cfg(test)]
+tokio::task_local! {pub(crate) static FULL_AFTER:usize;}
 pub const PREVIEW: usize = 512 * 1024;
 static CACHE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(8 * 1024 * 1024);
 
@@ -362,6 +364,17 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
                     }
                     if let Some((file, _, _)) = &mut target {
                         use tokio::io::AsyncWriteExt;
+                        #[cfg(test)]
+                        if FULL_AFTER
+                            .try_with(|n| reply.bytes >= *n as u64)
+                            .unwrap_or(false)
+                        {
+                            reply.interrupted = Some(format!(
+                                "Download write failed: {}",
+                                std::io::Error::from(std::io::ErrorKind::StorageFull)
+                            ));
+                            break;
+                        }
                         if let Err(e) = file.write_all(data).await {
                             reply.interrupted = Some(format!("Download write failed: {e}"));
                             break;
@@ -817,5 +830,86 @@ mod tests {
         assert_eq!(tls.alpn.as_deref(), Some(b"http/1.1".as_slice()));
         assert!(tls.cipher.is_some());
         assert_eq!(tls.group, Some(rustls::NamedGroup::X25519MLKEM768));
+    }
+}
+
+#[cfg(test)]
+mod download_faults {
+    use super::*;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+    #[tokio::test]
+    async fn partial_writes_and_publication_race() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("download");
+        for kind in ["spool", "direct", "race", "retry"] {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut plan = crate::request::Draft {
+                url: format!("http://{}/", l.local_addr().unwrap()),
+                ..Default::default()
+            }
+            .plan()
+            .unwrap();
+            if kind != "spool" {
+                plan.save_to(path.clone())
+            }
+            let limit = if matches!(kind, "race" | "retry") {
+                usize::MAX
+            } else {
+                PREVIEW + 1
+            };
+            let (r, ()) = tokio::join!(FULL_AFTER.scope(limit, send(plan)), async {
+                let (mut socket, _) = l.accept().await.unwrap();
+                let mut req = vec![];
+                while !req.ends_with(b"\r\n\r\n") {
+                    req.push(socket.read_u8().await.unwrap())
+                }
+                if kind == "race" {
+                    std::fs::write(&path, b"existing").unwrap()
+                }
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\n\r\n")
+                    .await
+                    .unwrap();
+                let chunk = vec![65; 65536];
+                for _ in 0..32 {
+                    if socket.write_all(&chunk).await.is_err() {
+                        break;
+                    }
+                }
+            });
+            let reply = r.unwrap();
+            if kind == "retry" {
+                assert!(reply.saved);
+                assert_eq!(std::fs::metadata(&path).unwrap().len(), 2097152);
+                break;
+            }
+            assert!(!reply.saved && reply.spool.is_none() && !reply.complete());
+            assert!(reply.export(std::io::sink(), &Default::default()).is_err());
+            if kind == "race" {
+                assert_eq!(std::fs::read(&path).unwrap(), b"existing");
+                std::fs::remove_file(&path).unwrap()
+            } else {
+                assert!(!path.exists());
+                assert_eq!(reply.retained(), PREVIEW as u64)
+            }
+        }
+    }
+    #[test]
+    #[ignore = "measure late marker CPU time separately from loopback"]
+    fn marker_cost() {
+        let mut tail = vec![];
+        for byte in [0u8, b'x'] {
+            let block = vec![byte; 65536];
+            for _ in 0..11 {
+                let now = std::time::Instant::now();
+                for _ in 0..1600 {
+                    assert!(!late_marker(&mut tail, std::hint::black_box(&block)))
+                }
+                println!("marker,{byte},{}", now.elapsed().as_micros())
+            }
+        }
     }
 }
