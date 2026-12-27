@@ -23,6 +23,7 @@ target/
 !/measurements/software/
 !/measurements/workspace/
 !/measurements/editing/
+!/measurements/bodies-1-final/
 !/measurements/bodies-1/
 !/measurements/bodies/
 !/measurements/tls/
@@ -31,6 +32,8 @@ target/
 /measurements/*/*
 !/measurements/bodies/*.png
 !/measurements/bodies/*.csv
+!/measurements/bodies-1-final/*.csv
+!/measurements/bodies-1-final/*.png
 !/measurements/bodies-1/*.csv
 !/measurements/bodies-1/*.png
 !/measurements/tls/*.png

@@ -277,16 +277,32 @@ change floating-point precision and integer widths.
 
 Use **Tree** for UTF-8 XML through 4 MiB or complete uncompressed JSON
 through 16 MiB.
-Find node label searches the compact XML or CBOR row labels. Response
-**Find** searches original retained bytes. F3 and Shift+F3 cycle matches
-with wraparound. Word mode uses byte boundaries and case folding is ASCII.
+Use **Next node** to search decoded JSON keys and values or XML and
+CBOR labels and leaf content. Response **Find** searches retained bytes.
+F3 and Shift+F3 cycle matches with wraparound. UTF-8 text search uses
+Unicode lowercase and word checks. Canonical normalization and full
+Unicode case folding are unavailable.
 Ctrl+F opens search. Use Shift-click to extend a byte selection, then
 **Save selected bytes** for ranges that exceed clipboard limits.
 The Hex clipboard limit is 256 KiB of input and Raw accepts 1 MiB.
 Large selections can include data outside the current page. Partial
 responses only allow saving explicitly selected retained bytes.
 
-See [M2e.1 measurements and open issues](measurements/BODIES_1.md).
+Drag beyond the viewport or use Shift with navigation keys to extend a
+selection across pages. The text editor copies or cuts up to 4 MiB.
+Use **Export text** to save the complete unresolved text independently.
+On especially dense pages the editor simplifies syntax colors to keep
+typing responsive.
+
+The combined session manifest is limited to 16 MiB. A collection is
+limited to 32 MiB including metadata and JSON escaping. If a session
+save fails, choose **Cancel** to keep editing and save or export your
+work. Quitting without saving can lose temporary requests. Windows
+direct downloads require a new destination on a volume supporting hard
+links. Explicit downloads and exports can include sensitive content.
+
+See the [final M2e.1 review](measurements/BODIES_1_FINAL.md) and
+[earlier measurements](measurements/BODIES_1.md).
 
 ## Manual smoke checklist
 

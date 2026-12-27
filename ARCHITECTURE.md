@@ -1,5 +1,38 @@
 # PacketKite through M2e.1
 
+## M2e.1 completion pass
+
+These final details supersede the corresponding earlier review notes.
+See [final measurements and limitations](measurements/BODIES_1_FINAL.md).
+
+* Source selection stores an absolute anchor and caret in UTF-8 bytes.
+  Only the visible page is lent to TextEdit. The controller intercepts
+  range edits before page-local input and records one delta. Focus stays
+  with the source during drag and release. A shared viewport helper
+  requests a frame only while advancing scroll or changing pages.
+  Raw and formatted views map glyph positions back to scalar boundaries.
+  The byte grid retains original byte offsets across changes of window.
+* The syntax pass falls back to one foreground after roughly 384 sections.
+  Search and selection backgrounds are independent. Literal search uses
+  bounded windows, optional Unicode lowercase with an original-offset map
+  and scalar word checks. JSON tree navigation moves the existing tree
+  to a worker while searching decoded keys and values. Display and depth
+  safeguards still apply. CBOR and XML search also examines leaf content.
+* A debounced session size estimate omits replaceable response bodies.
+  The final manifest has a 16 MiB ceiling. Optional previews are dropped
+  first if their metadata would prevent saving the drafts. Failed normal
+  shutdown stays in the session recovery dialog until the user decides.
+  The 32 MiB collection ceiling remains independent.
+* Automatic response storage checks the previous 16 bytes with every
+  new block for late privacy markers. Detection releases the spool and
+  prevents session content persistence. Already written bytes may have
+  reached disk. Recognition remains heuristic.
+* Windows direct downloads use exclusive create-new handles with
+  delete-on-close. The flushed stage is hard-linked to a new destination
+  before handle release. No path-based deletion or startup sweep runs.
+  An existing target or unsupported hard link fails publication. Other
+  platforms keep the earlier named-file behavior.
+
 ## M2e.1 refinements
 
 These changes supersede the corresponding M2e limits below. See

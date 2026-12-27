@@ -1,5 +1,27 @@
 # PacketKite handoff
 
+## Final M2e.1 pass
+
+Stop for review on `feature/m2e-body-editors-response-viewers`. Master
+remains M2d at `95b9129c54cc5e61aa1338b632a166d5f792beb4`. Started from
+`4bb5bb2`. Transport, storage and Unicode changes are in `45cb706`.
+Desktop selection, layout, size warnings and search are in `b945cfc`.
+Fault injection, native Windows automation and benchmark tools are in
+`c464cab`. [Final evidence and outstanding items](measurements/BODIES_1_FINAL.md).
+
+Windows passed 130 software, 129 Glow and 31 selected optimized tests.
+The supplied checker accepted 44 cases and rejected three malformed
+controls. Native automation exercised editing, undo, redo, formatting,
+loopback POST, restart and replacement after a four-page drag. Dense
+JSON improved from 27.309 to 2.406 ms median. Warm empty startup was
+42.379 ms. The Windows direct-download stage passed forced termination.
+
+Review the Windows hard-link prerequisite, partial cross-page inactive
+match highlighting, Unicode limitations, native interaction coverage,
+and higher retained-download and multipart medians. Additional allocation
+work, first-launch diagnosis, extended CBOR, actual Postman, cross-platform
+and high-DPI checks are deferred. No merge or publication. M2f is untouched.
+
 ## M2e.1 review
 
 Remain on `feature/m2e-body-editors-response-viewers` with master at
