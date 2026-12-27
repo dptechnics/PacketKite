@@ -45,14 +45,39 @@ def capture(name):
     g.DeleteObject(bmp)
     g.DeleteDC(tmp)
     win.u.ReleaseDC(h,dc)
+    if name is None:
+        return b''.join(pixels.raw[4*(1280*y+301):4*(1280*y+337)] for y in range(205,221))
     Path('.local/'+name+'.bmp').write_bytes(struct.pack('<2sIHHI',b'BM',54+len(pixels),0,0,54)+info+pixels.raw)
 
 def click(x,y):
     pt=(y<<16)+x
     win.u.PostMessageW(h,512,0,pt-1)
+    time.sleep(.03)
     for msg,wp in [(512,0),(513,1),(512,1),(514,0)]:
         assert win.u.PostMessageW(h,msg,wp,pt)
-    time.sleep(.28)
+    time.sleep(.42)
+def edit_button(x,y):
+    # Wait for the template byte count to change. These three edits all change size.
+    previous=capture(None)
+    for _ in range(3):
+        click(x,y)
+        if capture(None)!=previous:
+            return
+    raise AssertionError('No edit observed in the template size label')
+
+def open_body():
+    # Wait for the selected tab background on the isolated light-theme window.
+    for _ in range(4):
+        click(358,176)
+        dc=win.t.HANDLE(win.u.GetDC(h))
+        try:
+            color=win.c.windll.gdi32.GetPixel(dc,340,170)
+        finally:
+            win.u.ReleaseDC(h,dc)
+        if color != -1 and ((color>>8)&255) > (color&255)+12:
+            return
+    raise AssertionError('The body tab did not become active')
+
 def key(vk,scan):
     for msg,bits in [(256,0),(257,0xc0000000)]:
         assert win.u.PostMessageW(h,msg,vk,(scan<<16)|1|bits)
@@ -66,20 +91,40 @@ try:
         print(win.dims(h),flush=True)
         assert win.dims(h)==(1280,800)
         win.u.PostMessageW(h,7,0,0)
-        click(358,176)
+        open_body()
         capture("native-body")
-        click(88,306)
-        key(35,0x4f)
-        key(32,0x39)
+        initial=capture(None)
+        for _ in range(3):
+            click(88,306)
+            key(35,0x4f)
+            key(32,0x39)
+            time.sleep(.2)
+            if capture(None)!=initial:
+                break
+        else:
+            raise AssertionError("Initial key edit was not received")
         def send():
-            click(1110,128)
-            time.sleep(.45)
+            # Only this disposable HTTP server accepts these synthetic messages.
+            # A hidden window can miss a click. Wait for the loopback observation
+            # before proceeding, and never retry a send that reached the server.
+            before=len(received)
+            for attempt in range(2):
+                click(1110,128)
+                deadline=time.monotonic()+1.5
+                while len(received)==before and time.monotonic()<deadline:
+                    time.sleep(.05)
+                if len(received)>before:
+                    time.sleep(.4)
+                    assert len(received)==before+1
+                    return
+                print('No loopback activity after click',attempt+1,flush=True)
+            raise AssertionError('Send button did not deliver a loopback request')
         send()
-        click(40,279)
+        edit_button(40,279)
         send()
-        click(106,279)
+        edit_button(106,279)
         send()
-        click(120,246)
+        edit_button(120,246)
         time.sleep(.3)
         send()
         capture('native-send')
@@ -111,7 +156,7 @@ try:
         h=win.wait(p)
         time.sleep(.95)
         win.u.PostMessageW(h,7,0,0)
-        click(358,176)
+        open_body()
         capture("native-before")
         def pointer(message,x,y):
             assert win.u.PostMessageW(h,message,int(message!=514),(y<<16)+x)
