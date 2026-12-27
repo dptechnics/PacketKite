@@ -3,6 +3,10 @@ use egui::*;
 use packetkite::body::data;
 #[derive(Default)]
 pub(super) struct GridState {
+    pub snap: Option<bool>,
+    pub drag: super::selection::Drag,
+    pub hits: Vec<std::ops::Range<usize>>,
+    needle: Vec<u8>,
     pub cursor: usize,
     pub anchor: usize,
     pub target: Option<usize>,
@@ -132,6 +136,7 @@ impl GridState {
                     };
                     match needle {
                         Ok(v) if !v.is_empty() => {
+                            self.needle = v.clone();
                             let start = (self.cursor + 1).min(b.len());
                             if let Some(i) = memchr::memmem::find(&b[start..], &v)
                                 .map(|p| p + start)
@@ -150,6 +155,17 @@ impl GridState {
             }
         });
         if ui.memory(|m| m.has_focus(ui.make_persistent_id("byte-focus"))) {
+            if ui.input(|i| i.events.iter().any(|e| matches!(e, Event::Cut))) {
+                let span = self.range(b.len());
+                if span.len() > 262144 {
+                    self.message = "Cut exceeds 256 KiB clipboard limit".into()
+                } else if !span.is_empty() {
+                    ui.ctx()
+                        .copy_text(b[span].iter().map(|v| format!("{v:02X} ")).collect());
+                    self.apply(b, vec![], true);
+                    changed = true
+                }
+            }
             if let Some(text) = ui.input(|i| {
                 i.events.iter().find_map(|e| {
                     if let Event::Paste(v) = e {
@@ -167,7 +183,9 @@ impl GridState {
                     _ => self.message = "Paste hexadecimal pairs within the edit limit".into(),
                 }
             }
-            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) && self.cursor > 0 {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace))
+                && (self.cursor > 0 || self.cursor != self.anchor)
+            {
                 if self.cursor == self.anchor {
                     self.jump(self.cursor - 1)
                 }
@@ -185,6 +203,9 @@ impl GridState {
                     changed |= self.undo(b, redo)
                 }
             }
+        }
+        if changed {
+            self.needle.clear()
         }
         self.view(ui, b, 0);
         changed
@@ -304,64 +325,116 @@ impl GridState {
                 .vertical_scroll_offset((self.cursor.saturating_sub(base) / cols) as f32 * 21.)
         }
         ui.spacing_mut().item_spacing = vec2(0., 2.);
-        let area = scroll.show_rows(ui, 19., 1 + b.len() / cols, |ui, range| {
-            for row in range {
-                let at = row * cols;
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [85., 19.],
-                        Label::new(
-                            RichText::new(format!("{:08X}", base + at))
-                                .weak()
-                                .monospace(),
-                        ),
-                    );
-                    for ascii in [false, true] {
-                        for i in at..at + cols {
-                            let w = if ascii { 10. } else { 24. };
-                            let (rect, resp) = ui.allocate_exact_size(vec2(w, 19.), Sense::click());
-                            if i > b.len() {
-                                continue;
-                            }
-                            if resp.clicked()
-                                || (resp.hovered() && ui.input(|s| s.pointer.primary_down()))
-                            {
-                                ui.memory_mut(|m| m.request_focus(grid_id));
-                                self.cursor = base + i;
-                                if !ui.input(|s| s.modifiers.shift)
-                                    && (resp.clicked() || ui.input(|s| s.pointer.primary_pressed()))
+        let area = self
+            .drag
+            .area(scroll)
+            .show_rows(ui, 19., 1 + b.len() / cols, |ui, range| {
+                if !self.needle.is_empty() {
+                    self.hits.clear();
+                    let start = (range.start * cols).saturating_sub(self.needle.len());
+                    let end = (range.end * cols + self.needle.len()).min(b.len());
+                    for hit in memchr::memmem::find_iter(&b[start..end], &self.needle) {
+                        self.hits.push(start + hit..start + hit + self.needle.len())
+                    }
+                }
+                for row in range {
+                    let at = row * cols;
+                    ui.horizontal(|ui| {
+                        ui.add_sized(
+                            [85., 19.],
+                            Label::new(
+                                RichText::new(format!("{:08X}", base + at))
+                                    .weak()
+                                    .monospace(),
+                            ),
+                        );
+                        for ascii in [false, true] {
+                            for i in at..at + cols {
+                                let w = if ascii { 10. } else { 24. };
+                                let (rect, resp) =
+                                    ui.allocate_exact_size(vec2(w, 19.), Sense::click());
+                                if i > b.len() {
+                                    continue;
+                                }
+                                if resp.contains_pointer()
+                                    && ui.input(|i| i.pointer.primary_pressed())
                                 {
-                                    self.anchor = self.cursor
+                                    self.drag.active = true;
+                                    if !ui.input(|i| i.modifiers.shift) {
+                                        self.anchor = base + i
+                                    }
+                                }
+                                if resp.clicked()
+                                    || (self.drag.active
+                                        && resp.contains_pointer()
+                                        && ui.input(|s| s.pointer.primary_down()))
+                                {
+                                    ui.memory_mut(|m| m.request_focus(grid_id));
+                                    self.cursor = base + i;
+                                    if !ui.input(|s| s.modifiers.shift)
+                                        && (resp.clicked()
+                                            || ui.input(|s| s.pointer.primary_pressed()))
+                                    {
+                                        self.anchor = self.cursor
+                                    }
+                                }
+                                if (self.cursor.min(self.anchor)..=self.cursor.max(self.anchor))
+                                    .contains(&(base + i))
+                                {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        2.,
+                                        ui.visuals().selection.bg_fill,
+                                    );
+                                } else if self
+                                    .hits
+                                    .get(self.hits.partition_point(|r| r.end <= i))
+                                    .is_some_and(|r| r.contains(&i))
+                                {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        1.,
+                                        if ui.visuals().dark_mode {
+                                            Color32::from_rgb(90, 65, 0)
+                                        } else {
+                                            Color32::LIGHT_YELLOW
+                                        },
+                                    );
+                                }
+                                if let Some(v) = b.get(i) {
+                                    let label = if !ascii {
+                                        format!("{v:02X}")
+                                    } else if v.is_ascii_graphic() {
+                                        char::from(*v).to_string()
+                                    } else {
+                                        ".".into()
+                                    };
+                                    ui.painter().text(
+                                        rect.center(),
+                                        Align2::CENTER_CENTER,
+                                        label,
+                                        FontId::monospace(13.),
+                                        ui.visuals().text_color(),
+                                    );
                                 }
                             }
-                            if (self.cursor.min(self.anchor)..=self.cursor.max(self.anchor))
-                                .contains(&(base + i))
-                            {
-                                ui.painter()
-                                    .rect_filled(rect, 2., ui.visuals().selection.bg_fill);
-                            }
-                            if let Some(v) = b.get(i) {
-                                let label = if !ascii {
-                                    format!("{v:02X}")
-                                } else if v.is_ascii_graphic() {
-                                    char::from(*v).to_string()
-                                } else {
-                                    ".".into()
-                                };
-                                ui.painter().text(
-                                    rect.center(),
-                                    Align2::CENTER_CENTER,
-                                    label,
-                                    FontId::monospace(13.),
-                                    ui.visuals().text_color(),
-                                );
-                            }
+                            ui.add_space(8.);
                         }
-                        ui.add_space(8.);
-                    }
-                });
+                    });
+                }
+            });
+        let dir = self.drag.advance(ui, &area);
+        if let Some(p) = self.drag.pointer(ui)
+            && !area.inner_rect.contains(p)
+        {
+            let xy = area.inner_rect.clamp(p) - area.inner_rect.min + area.state.clamped_offset();
+            let col = (((xy.x - 85.).max(0.) / 24.) as usize).min(cols - 1);
+            self.cursor = (base + (xy.y / 21.) as usize * cols + col).min(total.saturating_sub(1));
+            if dir < 0 && base > 0 || dir > 0 && base + b.len() < total {
+                self.target = Some(if dir < 0 { base - 1 } else { base + b.len() });
+                self.drag.turn(ui, dir);
             }
-        });
+        }
         if b.len() < total
             && area
                 .inner_rect

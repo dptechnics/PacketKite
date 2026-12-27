@@ -16,6 +16,13 @@ pub(super) fn editor(
 ) -> (bool, bool, bool) {
     let mut changed = false;
     let c = colors(ui);
+    if entry.is_none()
+        && draft.body.as_ref().is_some_and(|b| {
+            b.text.len() + b.variables.len() + b.bytes.len() >= super::session::MAX_MANIFEST
+        })
+    {
+        ui.colored_label(ui.visuals().warn_fg_color,"Draft exceeds the 16 MiB session limit. Save the request or export its body before closing.");
+    }
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEIGHT), Sense::hover());
     let save_rect = Rect::from_min_size(row.right_top() - vec2(86., 0.), vec2(86., HEIGHT));
     let send_rect = save_rect

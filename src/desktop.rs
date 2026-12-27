@@ -25,6 +25,7 @@ mod inspector;
 mod raw;
 #[cfg(feature = "review")]
 pub mod review;
+mod selection;
 mod tls_ui;
 mod viewer;
 use collection::Collection;
@@ -158,6 +159,7 @@ impl Tab {
         store: &mut Store,
         modal: bool,
         layout: &mut session::Layout,
+        check_after: &mut Option<std::time::Instant>,
     ) {
         let ctx = ui.ctx().clone();
         let popup = Popup::is_any_open(&ctx) || modal;
@@ -206,7 +208,7 @@ impl Tab {
                 ui.label(heading("New request"));
                 ui.add_space(4.);
                 self.tls_controls.vault.get_or_insert_with(Default::default);
-                let (send, save, _) = editor::editor(
+                let (send, save, changed) = editor::editor(
                     ui,
                     &mut self.draft,
                     !self.started,
@@ -215,6 +217,11 @@ impl Tab {
                     None,
                     &mut self.tls_controls,
                 );
+                if changed {
+                    *check_after =
+                        Some(std::time::Instant::now() + std::time::Duration::from_millis(600));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(605));
+                }
                 self.save_as = save
                     || (!popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)));
                 send
@@ -573,6 +580,13 @@ impl Desktop {
         if !self.hidden {
             self.sidebar(ui, &mut store);
         }
+        self.size_warning(&ctx, &store);
+        if self.session.oversized {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                "Open drafts cannot be restored within 16 MiB. Save or export before quitting.",
+            );
+        }
         self.tab_bar(ui, &mut store);
         if !asking {
             self.confirm(&ctx, &mut store);
@@ -613,7 +627,7 @@ impl Desktop {
                     }
                 });
             } else {
-                tab.editor(ui, &mut store, modal || frozen,&mut self.session.layout)
+                tab.editor(ui, &mut store, modal || frozen,&mut self.session.layout,&mut self.session.check_after)
             }
         });
         if std::mem::take(&mut tab.save_as) {

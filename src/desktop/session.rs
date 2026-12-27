@@ -9,7 +9,7 @@ use std::{
 use transport::Previous;
 
 pub(super) static READS: AtomicU64 = AtomicU64::new(0);
-const MAX_MANIFEST: usize = 16 << 20;
+pub(super) const MAX_MANIFEST: usize = 16 << 20;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Layout {
@@ -292,12 +292,18 @@ fn publish_with(
             used.insert(b.file.clone());
         }
     }
-    if total > 512 << 20 {
-        return Err("Session exceeds 512 MiB".into());
+    let mut bytes = serde_json::to_vec(&full).map_err(|e| e.to_string())?;
+    if total > 512 << 20 || bytes.len() > MAX_MANIFEST && !used.is_empty() {
+        // Received previews are replaceable. Prioritize user-authored drafts.
+        staged.clear();
+        used.clear();
+        for page in &mut full.tabs {
+            page.body = None
+        }
+        bytes = serde_json::to_vec(&full).map_err(|e| e.to_string())?;
     }
-    let bytes = serde_json::to_vec(&full).map_err(|e| e.to_string())?;
     if bytes.len() > MAX_MANIFEST {
-        return Err("Session exceeds 16 MiB metadata limit".into());
+        return Err("Temporary drafts and tab metadata exceed 16 MiB. Cancel and save requests to collections or export their bodies before closing.".into());
     }
     // Clear temporary-file semantics on Windows before making names reachable.
     let mut kept = Vec::new();
@@ -336,6 +342,10 @@ pub(crate) struct State {
     pub layout: Layout,
     pub(super) saving: Option<Job<Result<(), String>>>,
     pub failure: Option<String>,
+    pub(super) check_after: Option<std::time::Instant>,
+    pub(super) checked_tabs: usize,
+    pub(super) oversized: bool,
+    pub(super) measuring: Option<Job<Result<bool, String>>>,
     pub find: bool,
     pub timing: bool,
     pub ready: Option<u128>,
@@ -446,6 +456,58 @@ impl Desktop {
             });
         }
         snap
+    }
+    pub(super) fn size_warning(&mut self, ctx: &Context, s: &Store) {
+        if self.session.checked_tabs != self.tabs.len() {
+            self.session.checked_tabs = self.tabs.len();
+            self.session.check_after = Some(std::time::Instant::now());
+        }
+        if let Some(over) = done(&mut self.session.measuring)
+            && self.session.check_after.is_none()
+        {
+            self.session.oversized = over.unwrap_or(true);
+        }
+        if self.session.measuring.is_some() {
+            return;
+        }
+        let Some(at) = self.session.check_after else {
+            return;
+        };
+        if let Some(wait) = at.checked_duration_since(std::time::Instant::now()) {
+            ctx.request_repaint_after(wait);
+            return;
+        }
+        self.session.check_after = None;
+        if !self.tabs.iter().any(|t| {
+            t.key.is_none()
+                && (t.draft.body.as_ref().is_some_and(|b| b.lazy.is_none())
+                    || !t.draft.headers.is_empty()
+                    || t.draft.url.len() > 65536)
+        }) {
+            self.session.oversized = false;
+            return;
+        }
+        let mut snap = self.snapshot(s, ctx);
+        for page in &mut snap.tabs {
+            page.body = None;
+            page.live = None
+        }
+        self.session.measuring = Some(Job::blocking(ctx, move || {
+            struct Counter(usize);
+            impl Write for Counter {
+                fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                    self.0 += bytes.len();
+                    if self.0 > MAX_MANIFEST {
+                        return Err(std::io::ErrorKind::FileTooLarge.into());
+                    }
+                    Ok(bytes.len())
+                }
+                fn flush(&mut self) -> std::io::Result<()> {
+                    Ok(())
+                }
+            }
+            Ok(serde_json::to_writer(Counter(0), &snap).is_err())
+        }));
     }
     pub(super) fn save_session(&mut self, s: &Store, ctx: &Context) {
         let Some(dir) = self.session.root.clone() else {
@@ -999,6 +1061,33 @@ mod tests {
                 && root.join("keep.txt").is_file()
                 && responses_disabled(root).unwrap()
         );
+    }
+    #[test]
+    fn exact_manifest_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut snap = Snapshot {
+            version: 1,
+            ..Default::default()
+        };
+        snap.tabs.push(Page {
+            kind: Kind::Temporary(Draft::default()),
+            body: None,
+            live: None,
+        });
+        let base = serde_json::to_vec(&snap).unwrap().len();
+        for n in [MAX_MANIFEST - 1, MAX_MANIFEST, MAX_MANIFEST + 1, 50 << 20] {
+            let Kind::Temporary(d) = &mut snap.tabs[0].kind else {
+                unreachable!()
+            };
+            d.url = "x".repeat(n - base);
+            let result = publish(dir.path(), snap.clone(), true, Default::default());
+            assert_eq!(result.is_ok(), n <= MAX_MANIFEST);
+            let old = read(dir.path()).unwrap();
+            let Kind::Temporary(stored) = &old.tabs[0].kind else {
+                unreachable!()
+            };
+            assert_eq!(stored.url.len(), n.min(MAX_MANIFEST) - base);
+        }
     }
     #[test]
     fn invalid_entries_and_failed_publication() {

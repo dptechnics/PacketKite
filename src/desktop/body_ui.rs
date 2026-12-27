@@ -13,12 +13,46 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+pub(super) fn visible(
+    s: &str,
+    page: std::ops::Range<usize>,
+    key: &str,
+    exact: bool,
+    word: bool,
+    enabled: bool,
+) -> Vec<std::ops::Range<usize>> {
+    let mut hits = vec![];
+    if enabled && !key.is_empty() && key.len() <= 8192 {
+        let overlap = key.len() * 4 + 4;
+        let base = s.floor_char_boundary(page.start.saturating_sub(overlap));
+        let end = s.ceil_char_boundary((page.end + overlap).min(s.len()));
+        let _ = packetkite::body::search::scan(
+            end - base,
+            key.as_bytes(),
+            exact,
+            word,
+            |r| Ok(s.as_bytes()[base + r.start..base + r.end].to_vec()),
+            |r| {
+                if base + r.end > page.start && base + r.start < page.end {
+                    hits.push(
+                        (base + r.start).saturating_sub(page.start)..base + r.end - page.start,
+                    )
+                }
+            },
+        );
+    }
+    hits
+}
 pub(super) fn highlight(
     ui: &Ui,
     s: &str,
     width: f32,
     mark: Option<std::ops::Range<usize>>,
+    hits: &[std::ops::Range<usize>],
+    active: Option<usize>,
 ) -> Arc<Galley> {
+    #[cfg(test)]
+    let started = std::time::Instant::now();
     let mut job = text::LayoutJob::default();
     job.wrap.max_width = width;
     let mut start = 0;
@@ -26,6 +60,7 @@ pub(super) fn highlight(
     let mut escape = false;
     let mut last = None;
     let dark = ui.visuals().dark_mode;
+    let mut index = 0;
     for (i, c) in s.char_indices() {
         let quoted = quote || c == '"';
         if escape {
@@ -52,11 +87,30 @@ pub(super) fn highlight(
         } else {
             ui.visuals().text_color()
         };
+        // Long, highly fragmented lines dominate shaping. Bound syntax sections,
+        // keeping text, selection and editing independent from token density.
+        let color = if job.sections.len() >= 384 {
+            ui.visuals().text_color()
+        } else {
+            color
+        };
+        while index < hits.len() && hits[index].end <= i {
+            index += 1
+        }
+        let hit = hits.get(index).filter(|r| r.contains(&i));
         let fmt = TextFormat {
             font_id: FontId::monospace(13.),
             color,
             background: if mark.as_ref().is_some_and(|r| r.contains(&i)) {
                 ui.visuals().selection.bg_fill
+            } else if let Some(h) = hit {
+                if active == Some(h.start) {
+                    ui.visuals().selection.bg_fill
+                } else if dark {
+                    Color32::from_rgb(89, 66, 8)
+                } else {
+                    Color32::from_rgb(255, 230, 142)
+                }
             } else {
                 Color32::TRANSPARENT
             },
@@ -73,13 +127,26 @@ pub(super) fn highlight(
     if let Some(fmt) = last {
         job.append(&s[start..], 0., fmt)
     }
-    ui.fonts_mut(|f| f.layout_job(job))
+    #[cfg(test)]
+    let profile = (started.elapsed(), job.sections.len());
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    #[cfg(test)]
+    if s.len() == 16384 && std::env::var_os("KITE_PROFILE").is_some() {
+        println!(
+            "layout,{},{},{}",
+            profile.1,
+            profile.0.as_micros(),
+            (started.elapsed() - profile.0).as_micros()
+        );
+    }
+    galley
 }
 #[derive(Default)]
 pub(super) struct Editor {
     #[cfg(feature = "review")]
     probe: usize,
     history: History,
+    selection: super::selection::Selection,
     inspector: Option<Box<super::inspect::Inspector>>,
     sequence: bool,
     exact: bool,
@@ -158,6 +225,8 @@ impl Editor {
             self.stop.store(true, Ordering::Relaxed);
             self.job = None;
             self.history = History::default();
+            self.selection = Default::default();
+            self.jump = None;
             self.grid = Default::default();
             self.inspector = None;
             self.diagnostic.clear();
@@ -192,6 +261,8 @@ impl Editor {
                 Ok(Action::Opened(v)) => b = v,
                 Ok(Action::Replace(v)) => {
                     self.history = History::default();
+                    self.selection = Default::default();
+                    self.jump = None;
                     b = v;
                     changed = true;
                     self.grid = Default::default();
@@ -290,6 +361,8 @@ impl Editor {
             if ok {
                 if !b.mode.compatible(m) {
                     self.history = History::default();
+                    self.selection = Default::default();
+                    self.jump = None;
                     b = Body::default();
                     if m == Mode::File {
                         b.rows.push(Field {
@@ -710,6 +783,18 @@ impl Editor {
                     }
                 }
             }
+            if ui.small_button("Export text…").clicked() {
+                let text = b.text.clone();
+                self.run(ui, move |_| {
+                    super::viewer::save("request.txt", |f| {
+                        use std::io::Write;
+                        f.write_all(text.as_bytes()).map_err(|e| e.to_string())
+                    })?;
+                    Ok(Action::Report(
+                        "Exported text. Request remains unsaved.".into(),
+                    ))
+                })
+            }
             ui.toggle_value(&mut self.search, "Find");
             ui.checkbox(&mut self.wrap, "Wrap");
             ui.weak(&self.position);
@@ -738,7 +823,7 @@ impl Editor {
                             .saturating_add(n.saturating_mul(self.replace.len()))
                             <= 16 << 20
                         {
-                            self.history = History::default();
+                            self.history = History::default();self.selection=Default::default();self.jump=None;
                             b.text = b.text.replace(&self.find, &self.replace);
                             changed = true
                         } else {
@@ -751,9 +836,97 @@ impl Editor {
         changed |= self.text_area(ui, &mut b.text);
         changed
     }
+    fn range_input(&mut self, ui: &Ui, s: &mut String) -> bool {
+        let mut changed = false;
+        let mut events = ui.input_mut(|i| std::mem::take(&mut i.events));
+        events.retain(|e| {
+            let span = self.selection.range();
+            let mut replacement = None;
+            match e {
+                Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } if self.selection.movement(s, *key, *modifiers) => {
+                    self.jump = Some(self.selection.caret);
+                    return false;
+                }
+                Event::Copy | Event::Cut if !span.is_empty() => {
+                    if span.len() > 4 << 20 {
+                        self.message =
+                            "Selection exceeds clipboard limit. Export text instead.".into();
+                        return false;
+                    }
+                    ui.ctx().copy_text(s[span.clone()].to_owned());
+                    if matches!(e, Event::Cut) {
+                        replacement = Some("")
+                    } else {
+                        return false;
+                    }
+                }
+                Event::Paste(v) | Event::Text(v) if !span.is_empty() => {
+                    replacement = Some(v.as_str())
+                }
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    ..
+                } if !span.is_empty() => replacement = Some("\n"),
+                Event::Key {
+                    key: Key::Delete | Key::Backspace,
+                    pressed: true,
+                    ..
+                } if !span.is_empty() => replacement = Some(""),
+                Event::Key {
+                    key: Key::Backspace,
+                    pressed: true,
+                    ..
+                } if self.selection.caret > 0
+                    && self.selection.caret == s.floor_char_boundary(self.page * 16384) =>
+                {
+                    self.selection.anchor = s.floor_char_boundary(span.start - 1);
+                    replacement = Some("")
+                }
+                Event::Key {
+                    key: Key::Delete,
+                    pressed: true,
+                    ..
+                } if span.start < s.len()
+                    && span.start == s.floor_char_boundary((self.page + 1) * 16384) =>
+                {
+                    self.selection.anchor = s.ceil_char_boundary(span.start + 1);
+                    replacement = Some("")
+                }
+                _ => {}
+            }
+            if let Some(text) = replacement {
+                let span = self.selection.range();
+                if !self.history.record(span.start, &s[span.clone()], text) {
+                    self.message = "Large replacement exceeds the 4 MiB undo budget".into()
+                }
+                let at = span.start + text.len();
+                s.replace_range(span, text);
+                self.selection.set(at, false);
+                self.jump = Some(at);
+                changed = true;
+                return false;
+            }
+            true
+        });
+        ui.input_mut(|i| i.events = events);
+        changed
+    }
     fn text_area(&mut self, ui: &mut Ui, s: &mut String) -> bool {
         const PAGE: usize = 16384;
-        let focused = ui.memory(|m| m.has_focus(ui.make_persistent_id(("source", self.page))));
+        let id = ui.make_persistent_id("source");
+        // A scroll container may take focus when the drag leaves the page.
+        // Restore the text owner through release before handling the next key.
+        if self.selection.drag.active && ui.is_enabled() {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        let focused = ui.memory(|m| m.has_focus(id));
+        self.selection.clamp(s);
         let mut applied = false;
         ui.horizontal(|ui| {
             for (redo, name, key) in [(false, "Undo", Key::Z), (true, "Redo", Key::Y)] {
@@ -767,14 +940,26 @@ impl Editor {
                     && let Some(at) = self.history.step(s, redo)
                 {
                     self.jump = Some(at);
+                    self.selection.set(at, false);
                     applied = true
                 }
             }
         });
+        if focused {
+            applied |= self.range_input(ui, s)
+        }
         if let Some(at) = self.jump {
             self.page = at / PAGE
         }
         self.page = self.page.min(s.len().saturating_sub(1) / PAGE);
+        if !self.selection.range().is_empty() {
+            ui.weak(format!(
+                "Selected {} bytes · {} to {}",
+                self.selection.range().len(),
+                self.selection.anchor,
+                self.selection.caret
+            ));
+        }
         if s.len() > PAGE {
             ui.horizontal(|ui| {
                 if ui.small_button("Previous").clicked() {
@@ -818,8 +1003,11 @@ impl Editor {
                 },
             );
         }
-        let id = ui.make_persistent_id(("source", self.page));
+
         if let Some(at) = self.jump.take() {
+            if at != self.selection.caret {
+                self.selection.set(at, false)
+            }
             let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             let index = t[..t.floor_char_boundary(at.saturating_sub(a).min(t.len()))]
                 .chars()
@@ -832,8 +1020,17 @@ impl Editor {
         }
         let start = 1 + memchr::memchr_iter(b'\n', &s.as_bytes()[..a]).count();
         let mut changed = false;
-        ScrollArea::new([!self.wrap, true])
-            .id_salt(("source-scroll", self.page))
+        #[cfg(feature = "review")]
+        if std::env::var("KITE_SCENE").as_deref() == Ok("body-request-range") && s.len() > 50000 {
+            self.selection.anchor = 12;
+            self.selection.caret = 49000;
+        }
+        let span = self.selection.range();
+        let hits = visible(s, a..z, &self.find, self.exact, self.word, self.search);
+        let area = self
+            .selection
+            .drag
+            .area(ScrollArea::new([!self.wrap, true]).id_salt(("source-scroll", self.page)))
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     if !self.wrap {
@@ -853,18 +1050,47 @@ impl Editor {
                             ui,
                             buf.as_str(),
                             if self.wrap { width } else { f32::INFINITY },
-                            self.found
-                                .filter(|i| self.search && *i >= a)
-                                .map(|i| i - a..i - a + self.find.len()),
+                            Some(span.start.saturating_sub(a)..span.end.saturating_sub(a)),
+                            &hits,
+                            self.found.and_then(|v| v.checked_sub(a)),
                         )
                     };
                     let out = TextEdit::multiline(&mut t)
                         .id(id)
                         .code_editor()
-                        .desired_rows(5)
+                        .desired_rows(1)
                         .desired_width(ui.available_width().max(180.))
                         .layouter(&mut lay)
                         .show(ui);
+                    let to_byte =
+                        |idx: usize| t.char_indices().nth(idx).map_or(t.len(), |x| x.0) + a;
+                    let pointer = ui.input(|i| i.pointer.primary_pressed());
+                    if pointer
+                        && ui.input(|i| i.pointer.press_origin()).is_some_and(|p| {
+                            out.response.rect.intersect(ui.clip_rect()).contains(p)
+                        })
+                    {
+                        self.selection.drag.active = true;
+                        if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
+                            let i = out.galley.cursor_from_pos(p - out.galley_pos).index.0;
+                            self.selection
+                                .set(to_byte(i), ui.input(|i| i.modifiers.shift));
+                        }
+                    }
+                    if self.selection.drag.active {
+                        out.response.request_focus()
+                    }
+                    if let Some(p) = self.selection.drag.pointer(ui) {
+                        self.selection.caret =
+                            to_byte(out.galley.cursor_from_pos(p - out.galley_pos).index.0);
+                    } else if let Some(cur) = out.cursor_range
+                        && (out.response.changed()
+                            || out.response.double_clicked()
+                            || out.response.triple_clicked())
+                    {
+                        self.selection.anchor = to_byte(cur.secondary.index.0);
+                        self.selection.caret = to_byte(cur.primary.index.0);
+                    }
                     let mut state = out.state;
                     state.clear_undoer();
                     state.store(ui.ctx(), id);
@@ -899,6 +1125,31 @@ impl Editor {
                     }
                 });
             });
+        let dir = self.selection.drag.advance(ui, &area);
+        let wheel = ui.input(|i| {
+            if area
+                .inner_rect
+                .contains(i.pointer.hover_pos().unwrap_or_default())
+            {
+                i.smooth_scroll_delta.y
+            } else {
+                0.
+            }
+        });
+        let y = area.state.clamped_offset().y;
+        let dir = if dir != 0 {
+            dir
+        } else if wheel < 0. && y + area.inner_rect.height() + 1. >= area.content_size.y {
+            1
+        } else if wheel > 0. && y <= 0. {
+            -1
+        } else {
+            0
+        };
+        if dir < 0 && a > 0 || dir > 0 && z < s.len() {
+            self.page = self.page.saturating_add_signed(dir as isize);
+            self.selection.drag.turn(ui, dir);
+        }
         #[cfg(feature = "review")]
         if edit_probe {
             changed |= self.probe > 0;
@@ -907,7 +1158,10 @@ impl Editor {
             if !self.history.record(a, &s[a..z], &t) {
                 self.message = "Large replacement exceeds the 4 MiB undo budget".into()
             }
-            s.replace_range(a..z, &t)
+            s.replace_range(a..z, &t);
+            if self.selection.caret > z || self.selection.caret < a {
+                self.jump = Some(self.selection.caret)
+            }
         }
         #[cfg(feature = "review")]
         if edit_probe {
@@ -1091,32 +1345,14 @@ fn search_text(
     let mut last = None;
     let mut selected = None;
     let mut n = 0;
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut offset = 0;
-    let mut begin = 0usize;
-    for block in s.as_bytes().chunks(65536) {
-        let end = (offset + block.len() + key.len() - 1).min(s.len());
-        let mut bytes = std::borrow::Cow::Borrowed(&s.as_bytes()[offset..end]);
-        let mut needle = std::borrow::Cow::Borrowed(key.as_bytes());
-        if !exact {
-            bytes.to_mut().make_ascii_lowercase();
-            needle.to_mut().make_ascii_lowercase()
-        }
-        let skip = begin.saturating_sub(offset);
-        for pos in memchr::memmem::find_iter(&bytes[skip..], &needle) {
-            let pos = pos + skip;
-            if pos >= block.len() {
-                break;
-            }
-            let at = pos + offset;
-            if at < begin
-                || word
-                    && (s[..at].chars().next_back().is_some_and(is_word)
-                        || s[at + key.len()..].chars().next().is_some_and(is_word))
-            {
-                continue;
-            }
-            begin = at + key.len();
+    packetkite::body::search::scan(
+        s.len(),
+        key.as_bytes(),
+        exact,
+        word,
+        |r| Ok(s.as_bytes()[r].to_vec()),
+        |r| {
+            let at = r.start;
             n += 1;
             first.get_or_insert((at, n));
             last = Some((at, n));
@@ -1125,9 +1361,9 @@ fn search_text(
             {
                 selected = last
             }
-        }
-        offset += block.len()
-    }
+        },
+    )
+    .ok()?;
     selected
         .or(if back { last } else { first })
         .map(|(i, k)| (i, k, n))
@@ -1136,6 +1372,138 @@ fn search_text(
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    #[test]
+    fn viewport_drag() {
+        let ctx = Context::default();
+        let mut editor = Editor::default();
+        let mut source = "x".repeat(56000);
+        let before = source.clone();
+        let mut start = Pos2::ZERO;
+        let end = pos2(130., 340.);
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for step in 0..28 {
+            let events = match step {
+                0 => vec![Event::PointerMoved(start)],
+                1 => vec![press(start, true)],
+                2..=24 => vec![Event::PointerMoved(end)],
+                25 => vec![press(end, false)],
+                26 => vec![Event::Text("!".into())],
+                _ => vec![],
+            };
+            let mut out = ctx.run_ui(
+                RawInput {
+                    focused: true,
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800., 180.))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let id = ui.make_persistent_id("source");
+                    editor.text_area(ui, &mut source);
+                    if step == 0 {
+                        let rect = ui.ctx().read_response(id).expect("source editor").rect;
+                        start = pos2(rect.left() + 40., rect.center().y);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            if step == 24 {
+                assert!(
+                    editor.selection.range().len() > 32768,
+                    "page {} range {:?}",
+                    editor.page,
+                    editor.selection.range()
+                )
+            }
+        }
+        assert!(
+            source.len() < 24000,
+            "{} {:?}",
+            source.len(),
+            editor.selection.range()
+        );
+        assert!(editor.history.step(&mut source, false).is_some());
+        assert_eq!(source, before)
+    }
+    #[test]
+    fn range_events() {
+        let ctx = Context::default();
+        let mut e = Editor::default();
+        let mut text = format!("x{}z", "😀\r\n".repeat(9000));
+        let before = text.clone();
+        e.selection.set(text.len() - 1, false);
+        e.selection.set(1, true);
+        let mut output = ctx.run_ui(
+            RawInput {
+                events: vec![Event::Cut],
+                ..Default::default()
+            },
+            |ui| {
+                e.range_input(ui, &mut text);
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(text, "xz");
+        assert_eq!(e.history.step(&mut text, false), Some(before.len() - 1));
+        assert_eq!(text, before);
+        assert_eq!(e.history.step(&mut text, true), Some(1));
+        e.selection.set(0, false);
+        e.selection.set(2, true);
+        let mut output = ctx.run_ui(
+            RawInput {
+                events: vec![Event::Paste(before.clone())],
+                ..Default::default()
+            },
+            |ui| {
+                e.range_input(ui, &mut text);
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(text, before);
+        let hits = visible(
+            &format!("{}été", " ".repeat(16383)),
+            16384..16388,
+            "ÉTÉ",
+            false,
+            true,
+            true,
+        );
+        assert_eq!(hits.first(), Some(&(0..4)));
+    }
+    #[test]
+    #[ignore = "opt-in layout timing"]
+    fn profile_layout() {
+        if std::env::var_os("KITE_PROFILE").is_none() {
+            return;
+        }
+        let ctx = Context::default();
+        for pattern in [
+            "x",
+            "0,",
+            r#""a":1,"#,
+            "[{",
+            "1,\n",
+            r#""a\\\"b","#,
+            r#""{{field}}","#,
+            r#""élève","#,
+        ] {
+            println!("pattern {:?}", pattern);
+            for i in 0..22 {
+                let mut s = pattern.repeat(16384 / pattern.len());
+                s.push_str(&" ".repeat(16384 - s.len()));
+                s.replace_range(..1, &format!("{}", (i as u8 + b'A') as char));
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    super::highlight(ui, &s, 740., None, &[], None);
+                });
+                output.textures_delta.clear();
+            }
+        }
+    }
     #[test]
     fn search_counts() {
         let s = format!("{}test Tester TEST", " ".repeat(65534));

@@ -1016,7 +1016,25 @@ impl Probe {
                 let text = std::fs::read_to_string("template.json").unwrap();
                 b = Body::source(&text);
             }
+            if scene == "request-range" {
+                b.mode = Mode::Text;
+                b.text = "Temperature · sensor TH-04 · Brussels · +21.5 °C\n".repeat(1300)
+            }
+            if scene == "oversized" || scene == "save-failure" {
+                b.mode = Mode::Text;
+                b.text = "Weather station TH-04\n".repeat(800000)
+            }
             let (mime, payload) = match scene {
+                "unicode" => (
+                    "text/plain",
+                    "ÉTÉ à Bruxelles   été à Liège   Été à Namur\n"
+                        .repeat(12)
+                        .into_bytes(),
+                ),
+                "progress" | "failure" => (
+                    "text/plain",
+                    b"PacketKite synthetic download\n".repeat(65536),
+                ),
                 "partial" => ("application/octet-stream", vec![65; 2 << 20]),
                 "structured-large" => (
                     "application/json",
@@ -1062,6 +1080,8 @@ impl Probe {
             } else {
                 ""
             };
+            let slow = scene == "progress";
+            let short = scene == "failure";
             std::thread::spawn(move || {
                 let (mut s, _) = l.accept().unwrap();
                 let mut head = vec![];
@@ -1076,7 +1096,14 @@ impl Probe {
                     payload.len()
                 )
                 .unwrap();
-                s.write_all(&payload).unwrap();
+                if slow || short {
+                    let _ = s.write_all(&payload[..1 << 20]);
+                    if slow {
+                        std::thread::sleep(std::time::Duration::from_secs(4))
+                    }
+                } else {
+                    s.write_all(&payload).unwrap();
+                }
             });
             let url = format!("http://{address}/sensors/TH-04");
             tab.draft = Draft {
@@ -1091,14 +1118,27 @@ impl Probe {
             }
             .plan()
             .unwrap();
+            let mut plan = plan;
+            if matches!(scene, "progress" | "failure")
+                && std::path::Path::new("disposable.flag").exists()
+            {
+                plan.save_to(std::path::PathBuf::from(".local/review-download"));
+                plan.uploads(vec![], tab.progress.clone());
+            }
             tab.active = Some(super::Job::spawn(ctx, packetkite::transport::send(plan)));
             tab.viewer.mode = match scene {
-                "tree" | "structured-large" | "xml-tree" => 4,
+                "tree" | "structured" | "structured-large" | "xml-tree" => 4,
                 "search" => 2,
                 _ => 0,
             };
             if scene == "cross" || scene == "selection" {
                 tab.viewer.seed_range(scene == "cross")
+            }
+            if scene == "unicode" {
+                tab.viewer.mode = 2;
+                tab.viewer.search = true;
+                tab.viewer.key = "été".into();
+                tab.viewer.review_hit(0, 5)
             }
             if scene == "search" {
                 tab.viewer.search = true;
@@ -1109,6 +1149,12 @@ impl Probe {
             self.steps = 1;
             ctx.request_repaint();
             return false;
+        }
+        if scene == "progress" && tab.progress.3.get().is_some() {
+            return true;
+        }
+        if scene == "save-failure" && self.steps == 1 && tab.reply.is_some() {
+            self.app.quit = true;
         }
         if scene == "cbor" {
             tab.tls_controls.body.kind = 7;

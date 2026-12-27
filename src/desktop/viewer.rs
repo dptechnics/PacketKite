@@ -28,6 +28,9 @@ pub(super) struct Viewer {
     lines: bool,
     pub search: bool,
     pub key: String,
+    structured: String,
+    node: Option<usize>,
+    reveal: bool,
     case: bool,
     word: bool,
     count: Option<(u64, u64)>,
@@ -47,6 +50,7 @@ pub(super) struct Viewer {
 }
 enum Output {
     Display(View),
+    TreeResult(String, Vec<Node>, Result<usize, String>),
     Found(u64, usize),
     Counted(u64, usize, u64, u64),
     Clipboard(String),
@@ -328,6 +332,41 @@ fn expand(s: &str, nodes: &mut Vec<Node>, i: usize) -> Result<(), String> {
     );
     Ok(())
 }
+// Grow only the traversed prefix. Existing level and aggregate limits still apply.
+fn locate_json(
+    s: &str,
+    nodes: &mut Vec<Node>,
+    key: &str,
+    previous: Option<usize>,
+    stop: &AtomicBool,
+) -> Result<usize, String> {
+    let mut i = 0;
+    let mut first = None;
+    let key = key.to_lowercase();
+    while i < nodes.len() {
+        data::check(stop)?;
+        let n = &nodes[i];
+        let value = &s[n.span.clone()];
+        let container = value.starts_with(['[', '{']);
+        if n.key.to_lowercase().contains(&key)
+            || !container
+                && serde_json::from_str::<String>(value)
+                    .unwrap_or_else(|_| value.into())
+                    .to_lowercase()
+                    .contains(&key)
+        {
+            first.get_or_insert(i);
+            if previous.is_none_or(|p| i > p) {
+                return Ok(i);
+            }
+        }
+        if container && !n.open {
+            expand(s, nodes, i)?
+        }
+        i += 1;
+    }
+    first.ok_or_else(|| "No matching JSON key or value".into())
+}
 impl Viewer {
     pub fn inactive(&mut self) {
         if self.job.is_none() {
@@ -383,6 +422,12 @@ impl Viewer {
         let encoding = header(r, "content-encoding");
         if let Some(res) = done(&mut self.job) {
             match res {
+                Ok(Output::TreeResult(text, rows, result)) => {
+                    self.view = Some(View::Tree(text, rows));
+                    self.node = result.as_ref().ok().copied();
+                    self.reveal = self.node.is_some();
+                    self.message = result.err().unwrap_or_default();
+                }
                 Ok(Output::Display(v)) => {
                     self.view = Some(v);
                     #[cfg(feature = "review")]
@@ -606,8 +651,11 @@ impl Viewer {
                             });
                         self.run(ui, move |stop| {
                             let key = needle?;
-                            r.matches(&key, pos, back, case, word, &stop)
-                                .map(|(p, n, total)| Output::Counted(p, key.len(), n, total))
+                            r.match_range(&key, pos, back, case, word, &stop).map(
+                                |(p, n, total)| {
+                                    Output::Counted(p.start, (p.end - p.start) as usize, n, total)
+                                },
+                            )
                         });
                         self.message = "Counting retained bytes…".into();
                     }
@@ -652,6 +700,8 @@ impl Viewer {
             if let Some(escape) = self.grid.copy.take() {
                 let r = r.clone();
                 let charset = match self.charset {
+                    0 if mime.to_ascii_lowercase().contains("charset=utf-16le") => 2,
+                    0 if mime.to_ascii_lowercase().contains("charset=utf-16be") => 3,
                     0 if r.preview.starts_with(&[255, 254]) => 2,
                     0 if r.preview.starts_with(&[254, 255]) => 3,
                     x => x,
@@ -722,14 +772,25 @@ impl Viewer {
             }
         }
         let mut formatted = None;
+        let mut locate = false;
         match self.view.as_mut() {
-            Some(View::Raw(p)) => p.show(
-                ui,
-                &mut self.grid,
-                r.retained() as usize,
-                self.wrap,
-                self.lines,
-            ),
+            Some(View::Raw(p)) => {
+                self.grid.hits = body_ui::visible(
+                    &p.text,
+                    0..p.text.len(),
+                    &self.key,
+                    self.case,
+                    self.word,
+                    self.search && !self.hex,
+                );
+                p.show(
+                    ui,
+                    &mut self.grid,
+                    r.retained() as usize,
+                    self.wrap,
+                    self.lines,
+                )
+            }
             Some(View::Text(s)) => {
                 let mut start = 0;
                 ui.horizontal_wrapped(|ui| {
@@ -769,39 +830,51 @@ impl Viewer {
                     &s[s.floor_char_boundary(start)
                         ..s.floor_char_boundary((start + PAGE).min(s.len()))]
                 };
-                let mark = self
-                    .hit
-                    .filter(|(p, _)| mode == 2 && *p >= self.base)
-                    .map(|(p, l)| {
-                        let i = (p - self.base) as usize;
-                        i..i + l
-                    });
-                ScrollArea::new([!self.wrap, true])
-                    .id_salt(("response-source", mode, self.base))
-                    .show(ui, |ui| {
-                        ui.horizontal_top(|ui| {
-                            if self.lines {
-                                ui.monospace(
-                                    (1..=text.lines().count())
-                                        .map(|i| format!("{i:3}\n"))
-                                        .collect::<String>(),
-                                );
-                            }
-                            let galley = body_ui::highlight(
-                                ui,
-                                text,
-                                if self.wrap {
-                                    ui.available_width()
-                                } else {
-                                    f32::INFINITY
-                                },
-                                mark,
-                            );
-                            ui.add(Label::new(galley).selectable(true).extend());
-                        });
-                    });
+                let page = raw::Page {
+                    text: text.to_owned(),
+                    start: s.floor_char_boundary(start),
+                    wide: false,
+                };
+                self.grid.hits = body_ui::visible(
+                    s,
+                    page.start..page.start + text.len(),
+                    &self.key,
+                    self.case,
+                    self.word,
+                    self.search && !self.hex,
+                );
+                page.show(ui, &mut self.grid, s.len(), self.wrap, self.lines);
+                if let Some(at) = self.grid.target.take() {
+                    self.base = (at.min(s.len().saturating_sub(1)) / PAGE * PAGE) as u64;
+                    ui.ctx().request_repaint()
+                }
+                if self.grid.copy.take().is_some() {
+                    let range = self.grid.range(s.len());
+                    if let Some(v) = s.get(range).filter(|v| v.len() <= 1 << 20) {
+                        ui.ctx().copy_text(v.into())
+                    } else {
+                        self.message =
+                            "Check text boundaries or save display for more than 1 MiB".into()
+                    }
+                }
             }
             Some(View::Hex(b)) => {
+                self.grid.hits.clear();
+                if self.search {
+                    let key = if self.hex {
+                        data::hex(&self.key).unwrap_or_default()
+                    } else {
+                        self.key.as_bytes().to_vec()
+                    };
+                    let _ = packetkite::body::search::scan(
+                        b.len(),
+                        &key,
+                        self.case || self.hex,
+                        self.word,
+                        |r| Ok(b[r].to_vec()),
+                        |r| self.grid.hits.push(r),
+                    );
+                }
                 self.grid
                     .window(ui, b, self.base as usize, r.retained() as usize)
             }
@@ -809,7 +882,26 @@ impl Viewer {
             Some(View::Tree(s, nodes)) => {
                 let mut toggle = None;
                 ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut self.structured)
+                                .hint_text("Decoded key or value")
+                                .desired_width(165.),
+                        )
+                        .changed()
+                    {
+                        self.node = None
+                    }
+                    locate = ui.small_button("Next node").clicked() && !self.structured.is_empty();
+                    #[cfg(feature = "review")]
+                    if std::env::var("KITE_SCENE").as_deref() == Ok("body-structured")
+                        && self.structured.is_empty()
+                    {
+                        self.structured = "TH-04".into();
+                        locate = true
+                    }
                     if ui.small_button("Collapse all").clicked() {
+                        self.node = None;
                         nodes.truncate(1);
                         nodes[0].open = false
                     }
@@ -831,7 +923,15 @@ impl Viewer {
                         nodes.len()
                     ));
                 });
-                ScrollArea::both().show_rows(ui, 20., nodes.len(), |ui, range| {
+                let mut area = ScrollArea::both();
+                if std::mem::take(&mut self.reveal)
+                    && let Some(i) = self.node
+                {
+                    area = area.vertical_scroll_offset(
+                        i.saturating_sub(2) as f32 * (20. + ui.spacing().item_spacing.y),
+                    );
+                }
+                area.show_rows(ui, 20., nodes.len(), |ui, range| {
                     for i in range {
                         let n = &nodes[i];
                         let v = &s[n.span.clone()];
@@ -854,8 +954,12 @@ impl Viewer {
                                     &v[..v.floor_char_boundary(v.len().min(120))]
                                 }
                             );
-                            let resp = ui.selectable_label(false, RichText::new(label).monospace());
+                            let resp = ui.selectable_label(
+                                self.node == Some(i),
+                                RichText::new(label).monospace(),
+                            );
                             if resp.clicked() && container {
+                                self.node = None;
                                 toggle = Some(i)
                             }
                             resp.context_menu(|ui| {
@@ -919,6 +1023,14 @@ impl Viewer {
         {
             let _ = std::fs::write("panel-us.txt", start.elapsed().as_micros().to_string());
         }
+        if locate && let Some(View::Tree(text, mut nodes)) = self.view.take() {
+            let key = self.structured.clone();
+            let prev = self.node;
+            self.run(ui, move |stop| {
+                let result = locate_json(&text, &mut nodes, &key, prev, &stop);
+                Ok(Output::TreeResult(text, nodes, result))
+            });
+        }
         if let Some(at) = self.grid.target.take()
             && matches!(mode, 2 | 3)
         {
@@ -975,6 +1087,20 @@ mod tests {
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpListener,
     };
+    #[test]
+    fn decoded_path() {
+        let text = r#"{"station":{"status":"\u00c9t\u00e9","ok":true}}"#;
+        let mut nodes = vec![Node {
+            path: String::new(),
+            key: "$".into(),
+            depth: 0,
+            span: 0..text.len(),
+            open: false,
+        }];
+        let i = locate_json(text, &mut nodes, "été", None, &Default::default()).unwrap();
+        assert_eq!(nodes[i].path, "/station/status");
+        assert!(nodes[0].open && nodes[1].open);
+    }
     async fn fetch(bytes: Vec<u8>, headers: &'static str) -> Reply {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let request = Draft {

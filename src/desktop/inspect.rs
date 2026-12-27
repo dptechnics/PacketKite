@@ -163,19 +163,40 @@ impl Inspector {
             }
             ui.add(
                 TextEdit::singleline(&mut self.filter)
-                    .hint_text("Find node label")
+                    .hint_text("Node name or value")
                     .desired_width(125.),
             );
             if ui.small_button("Next node").clicked() {
                 let n = self.rows.len();
                 let start = self.selected.map_or(0, |v| v + 1);
-                if let Some(i) = (0..n)
-                    .map(|i| (start + i) % n)
-                    .find(|&i| self.rows[i].label.contains(&self.filter))
-                {
+                let key = self.filter.to_lowercase();
+                let binary = packetkite::body::data::hex(&self.filter)
+                    .ok()
+                    .filter(|v| !v.is_empty());
+                if let Some(i) = (0..n).map(|i| (start + i) % n).find(|&i| {
+                    let row = &self.rows[i];
+                    if row.label.to_lowercase().contains(&key) {
+                        return true;
+                    }
+                    if row.next != i + 1 {
+                        return false;
+                    }
+                    let span = if self.xml {
+                        row.span.clone()
+                    } else {
+                        row.header..row.span.end
+                    };
+                    let b = &self.bytes[span];
+                    if !self.xml && row.label.contains("Bytes") {
+                        return binary
+                            .as_ref()
+                            .is_some_and(|k| memchr::memmem::find(b, k).is_some());
+                    }
+                    std::str::from_utf8(b).is_ok_and(|s| s.to_lowercase().contains(&key))
+                }) {
                     self.select(i)
                 } else {
-                    self.message = "No matching label".into()
+                    self.message = "No matching node".into()
                 }
             }
             if let Some(i) = self.selected {
