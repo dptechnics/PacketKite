@@ -383,6 +383,7 @@ impl Tab {
         let progress = self.progress.clone();
         let download = std::mem::take(&mut self.tls_controls.download);
         let ui = ctx.clone();
+        let recording = self.recording.take();
         self.active = Some(Job::spawn(ctx, async move {
             let mut op = tokio::task::spawn_blocking(move || op.prepare())
                 .await
@@ -469,7 +470,7 @@ impl Tab {
             if password {
                 op.required.insert(id.clone());
             }
-            let mut answers = vault.resolve(&path, &name, &op, tx, ui).await?;
+            let mut answers = vault.resolve(&path, &name, &op, tx, ui.clone()).await?;
             if password {
                 files.password = answers.remove(&id).map(zeroize::Zeroizing::new);
             }
@@ -479,7 +480,12 @@ impl Tab {
             }
             plan.uploads(uploads, progress);
             plan.bind_tls(origin, files, trace, Some(pool));
-            transport::send(plan).await
+            let capture = recording.and_then(|ticket| ticket.begin(&plan, &ui));
+            let result = transport::send(plan).await;
+            if let Some(capture) = capture {
+                capture.finish(&result).await;
+            }
+            result
         }));
     }
 }

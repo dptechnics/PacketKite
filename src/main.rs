@@ -104,6 +104,13 @@ fn acknowledge(msg: &str) {
     }
 }
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == desktop::logbook::har::PICKER)
+    {
+        return Ok(desktop::logbook::har::pick_windows()?);
+    }
     let result = run();
     if let Err(e) = &result {
         acknowledge(&e.to_string());

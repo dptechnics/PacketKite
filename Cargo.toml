@@ -55,6 +55,7 @@ webpki-roots = "1"
 serde = { version = "1", features = ["derive","rc"] }
 serde_json = { version = "1", features = ["raw_value"] }
 tempfile = "3"
+time = "0.3"
 serde_yaml_ng = "0.10.0"
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 

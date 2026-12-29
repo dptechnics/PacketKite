@@ -690,6 +690,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn five_unlogged_sends_restore_only_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut app, ctx) = launch(dir.path());
+        frame(&mut app, &ctx);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        app.tabs[0].draft.url = format!("http://{}/", listener.local_addr().unwrap());
+        for i in 1..=5 {
+            crate::desktop::tests::choose(&ctx, &mut app, "     Send");
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut buf = [0; 512];
+            assert!(stream.read(&mut buf).await.unwrap() > 0);
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nbody-{i}"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            wait(&mut app, &ctx, |a| a.tabs[0].active.is_none()).await;
+            assert!(app.logbook.ticket().is_none());
+        }
+        let log: serde_json::Value = serde_json::from_str(&app.logbook.test_archive()).unwrap();
+        assert_eq!(log["log"]["entries"], serde_json::json!([]));
+        quit(&mut app, &ctx).await;
+        for file in fs::read_dir(dir.path()).unwrap() {
+            let bytes = fs::read(file.unwrap().path()).unwrap();
+            let data = String::from_utf8_lossy(&bytes);
+            for old in ["body-1", "body-2", "body-3", "body-4", "logbook"] {
+                assert!(!data.contains(old));
+            }
+        }
+        let (mut restored, c) = launch(dir.path());
+        wait(&mut restored, &c, |a| a.tabs[0].reply.is_some()).await;
+        assert_eq!(
+            restored.tabs[0]
+                .reply
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .preview,
+            b"body-5"
+        );
+        assert!(restored.logbook.ticket().is_none());
+    }
+    #[tokio::test]
     async fn post_once_restore_without_network_and_missing_preview() {
         let dir = tempfile::tempdir().unwrap();
         let (mut a, c) = launch(dir.path());
@@ -699,6 +750,9 @@ mod tests {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         a.tabs[0].draft.method = "POST".into();
         a.tabs[0].draft.url = format!("http://{}/submit", server.local_addr().unwrap());
+        crate::desktop::tests::choose(&c, &mut a, "Keep log");
+        a.tabs[0].recording = a.logbook.ticket();
+        assert!(a.tabs[0].recording.is_some());
         a.tabs[0].dispatch(&c, None);
         let (mut socket, _) = server.accept().await.unwrap();
         let mut buf = [0; 512];
@@ -722,6 +776,9 @@ mod tests {
 
         let (mut b, ctx) = launch(dir.path());
         frame(&mut b, &ctx);
+        assert!(b.logbook.ticket().is_none());
+        let archive: serde_json::Value = serde_json::from_str(&b.logbook.test_archive()).unwrap();
+        assert_eq!(archive["log"]["entries"], serde_json::json!([]));
         assert_eq!(b.tabs.len(), 2);
         assert_eq!(b.current, 1);
         assert!(b.hidden && b.session.layout.side);
@@ -946,12 +1003,15 @@ mod tests {
             }],
             ..Default::default()
         };
+        crate::desktop::tests::choose(&ctx, &mut app, "Keep log");
         let secret = "canary-72bc3";
         let answers = Answers::from([("pass".into(), secret.into())]);
         let jar = SharedJar::default();
-        for (i, kind) in ["basic", "apikey", "bearer", "noauth", "login", "body"]
-            .iter()
-            .enumerate()
+        for (i, kind) in [
+            "basic", "apikey", "bearer", "noauth", "login", "body", "dynamic",
+        ]
+        .iter()
+        .enumerate()
         {
             let mut draft = Draft {
                 url: format!("http://{}/{}", listener.local_addr().unwrap(), kind),
@@ -962,6 +1022,13 @@ mod tests {
                 draft.body = Some(Arc::new(packetkite::body::Body::parse(
                     serde_json::json!({"mode":"raw","raw":"{{pass}}"}),
                 )))
+            } else if *kind == "dynamic" {
+                draft.url.push_str("/{{pass}}");
+                draft.headers.push(packetkite::request::Header {
+                    key: "X-{{pass}}".into(),
+                    value: "{{pass}}".into(),
+                    disabled: false,
+                });
             } else if *kind != "login" {
                 draft.auth = Some(Box::new(Auth {
                     kind: kind.to_string(),
@@ -974,6 +1041,7 @@ mod tests {
                 .unwrap()
                 .finish(&answers, (*kind != "login").then(|| jar.clone()))
                 .unwrap();
+            let capture = app.logbook.ticket().unwrap().begin(&plan, &ctx).unwrap();
             let (response, wire) = tokio::join!(transport::send(plan), async {
                 let (mut socket, _) = listener.accept().await.unwrap();
                 let mut wire = Vec::new();
@@ -997,6 +1065,9 @@ mod tests {
                 wire
             });
             assert!(response.as_ref().unwrap().sensitive);
+            capture.finish(&response).await;
+            let archive = app.logbook.test_archive();
+            assert!(archive.contains("Omitted for privacy"));
             let debug = format!("{response:?}");
             for secret in [
                 secret,
@@ -1005,6 +1076,7 @@ mod tests {
                 "jar-2876",
             ] {
                 assert!(!debug.contains(secret));
+                assert!(!archive.contains(secret));
             }
             match *kind {
                 "basic" => assert!(wire.contains("Basic cHJvYmU6Y2FuYXJ5LTcyYmMz")),
@@ -1052,7 +1124,7 @@ mod tests {
         change_privacy(root, Default::default(), false, true).unwrap();
         quit(&mut restart, &c).await;
         let snap = read(root).unwrap();
-        assert_eq!(snap.tabs.len(), 6);
+        assert_eq!(snap.tabs.len(), 7);
         assert!(snap.tabs.iter().all(|p| p.body.is_none()));
         fs::write(root.join("keep.txt"), "unrelated").unwrap();
         change_privacy(root, Default::default(), true, true).unwrap();

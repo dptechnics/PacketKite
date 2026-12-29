@@ -2,7 +2,7 @@
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -15,7 +15,57 @@ impl Drop for Budget {
         USED.fetch_sub(self.0, Ordering::Relaxed);
     }
 }
-pub struct Spool(Mutex<std::fs::File>, Budget);
+struct Storage(std::fs::File, Budget);
+pub struct Spool(Arc<Mutex<Storage>>, u64, u64);
+
+impl Budget {
+    fn reserve(&mut self, add: u64) -> bool {
+        if self.0 + add > 256 << 20
+            || USED
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    (n + add <= 512 << 20).then_some(n + add)
+                })
+                .is_err()
+        {
+            return false;
+        }
+        self.0 += add;
+        true
+    }
+}
+
+/// One anonymous append-only file per recording generation for small bodies.
+/// Readers own immutable ranges. The shared budget follows the last range.
+#[derive(Clone, Default)]
+pub struct Pack(Arc<Mutex<Option<Arc<Mutex<Storage>>>>>);
+impl Pack {
+    pub(crate) async fn append(&self, bytes: &[u8]) -> Option<Arc<Spool>> {
+        let pack = self.clone();
+        let data = bytes.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let mut slot = pack.0.lock().ok()?;
+            if slot.is_none() {
+                *slot = Some(Arc::new(Mutex::new(Storage(
+                    tempfile::tempfile().ok()?,
+                    Budget::default(),
+                ))));
+            }
+            let file = slot.as_ref()?.clone();
+            let mut storage = file.lock().ok()?;
+            let start = storage.0.seek(SeekFrom::End(0)).ok()?;
+            let len = data.len() as u64;
+            if !storage.1.reserve(len) {
+                return None;
+            }
+            storage.0.write_all(&data).ok()?;
+            drop(storage);
+            Some(Arc::new(Spool(file, start, len)))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+}
 #[derive(Default)]
 pub(crate) struct Writer {
     file: Option<tokio::fs::File>,
@@ -34,16 +84,6 @@ impl Writer {
         }
         let first = self.file.is_none();
         let add = (bytes.len() + if first { preview.len() } else { 0 }) as u64;
-        if self.budget.0 + add > 256 << 20
-            || USED
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                    (n + add <= 512 << 20).then_some(n + add)
-                })
-                .is_err()
-        {
-            self.fail();
-            return;
-        }
         #[cfg(test)]
         if crate::transport::FULL_AFTER
             .try_with(|n| self.budget.0 >= *n as u64)
@@ -52,7 +92,10 @@ impl Writer {
             self.fail();
             return;
         }
-        self.budget.0 += add;
+        if !self.budget.reserve(add) {
+            self.fail();
+            return;
+        }
         if first {
             let Ok(Ok(file)) = tokio::task::spawn_blocking(tempfile::tempfile).await else {
                 self.fail();
@@ -72,19 +115,37 @@ impl Writer {
         }
         let mut f = self.file?;
         f.flush().await.ok()?;
-        Some(Spool(Mutex::new(f.into_std().await), self.budget))
+        let len = self.budget.0;
+        Some(Spool(
+            Arc::new(Mutex::new(Storage(f.into_std().await, self.budget))),
+            0,
+            len,
+        ))
     }
 }
 impl Spool {
+    /// Read at most one requested range on a blocking worker.
+    pub fn window(&self, start: u64, limit: usize) -> Result<Vec<u8>, String> {
+        let mut storage = self.0.lock().map_err(|_| "Storage unavailable")?;
+        let mut out = vec![0; limit.min(self.size().saturating_sub(start) as usize)];
+        if !out.is_empty() {
+            storage
+                .0
+                .seek(SeekFrom::Start(self.1 + start))
+                .and_then(|_| storage.0.read_exact(&mut out))
+                .map_err(|_| "Cannot read temporary body")?;
+        }
+        Ok(out)
+    }
     pub fn size(&self) -> u64 {
-        self.1.0
+        self.2
     }
 }
 impl crate::transport::Reply {
     pub fn retained(&self) -> u64 {
         self.spool
             .as_ref()
-            .map_or(self.preview.len() as u64, Spool::size)
+            .map_or(self.preview.len() as u64, |s| s.size())
     }
     pub fn complete(&self) -> bool {
         !self.omitted && self.interrupted.is_none() && self.retained() == self.bytes
@@ -96,12 +157,7 @@ impl crate::transport::Reply {
             return Ok(vec![]);
         }
         if let Some(file) = &self.spool {
-            let mut f = file.0.lock().map_err(|_| "Storage unavailable")?;
-            let mut out = vec![0; count];
-            f.seek(SeekFrom::Start(start))
-                .and_then(|_| f.read_exact(&mut out))
-                .map_err(|_| "Cannot read response")?;
-            Ok(out)
+            file.window(start, count)
         } else {
             Ok(self.preview[start as usize..start as usize + count].to_vec())
         }

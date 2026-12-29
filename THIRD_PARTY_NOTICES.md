@@ -1,4 +1,4 @@
-# PacketKite M0 through M2e third-party notices
+# PacketKite M0 through M2f third-party notices
 
 PacketKite is licensed under [GPL-3.0-only](LICENSE). The following direct
 dependencies retain their upstream licenses. Versions come from [Cargo.lock](Cargo.lock).
@@ -6,6 +6,7 @@ Each link opens the corresponding crate's published source and license informati
 
 | Dependency | Declared license options |
 |---|---|
+| [time 0.3.55](https://docs.rs/crate/time/0.3.55/source/) | MIT OR Apache-2.0 |
 | [minicbor 2.3.1](https://docs.rs/crate/minicbor/2.3.1/source/) | BlueOak-1.0.0 |
 | [async-stream 0.3.6](https://docs.rs/crate/async-stream/0.3.6/source/) | MIT |
 | [brotli 8.0.4](https://docs.rs/crate/brotli/8.0.4/source/) | BSD-3-Clause AND MIT |

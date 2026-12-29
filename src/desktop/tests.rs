@@ -10,7 +10,7 @@ fn key(key: Key, modifiers: Modifiers) -> Event {
         repeat: false,
     }
 }
-fn draw(ctx: &Context, app: &mut Desktop, events: Vec<Event>) -> FullOutput {
+pub(super) fn draw(ctx: &Context, app: &mut Desktop, events: Vec<Event>) -> FullOutput {
     let mut output = ctx.run_ui(
         RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1024., 700.))),
@@ -287,7 +287,7 @@ fn shown(out: &FullOutput, text: &str) -> Option<Pos2> {
         _ => None,
     })
 }
-fn choose(ctx: &Context, app: &mut Desktop, label: &str) {
+pub(super) fn choose(ctx: &Context, app: &mut Desktop, label: &str) {
     for _ in 0..3 {
         draw(ctx, app, vec![]);
     }
@@ -701,6 +701,7 @@ async fn first_save_preserves_tab_response_and_sends_only_on_command() {
     let i = left.current;
     let id = left.tabs[i].id;
     left.tabs[i].draft.url = url.clone();
+    choose(&a, &mut left, "Keep log");
     for n in 0..3 {
         if n == 2 {
             draw(&a, &mut left, vec![key(Key::S, Modifiers::COMMAND)]);
@@ -778,6 +779,20 @@ async fn first_save_preserves_tab_response_and_sends_only_on_command() {
         .unwrap();
     }
     finish_write(&a, &mut left, &other).await;
+    let archive: serde_json::Value = serde_json::from_str(&left.logbook.test_archive()).unwrap();
+    assert_eq!(archive["log"]["entries"].as_array().unwrap().len(), 3);
+    assert!(
+        archive["log"]["entries"][2]["request"]["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/temp/changed")
+    );
+    assert!(
+        !std::fs::read_to_string(&other)
+            .unwrap()
+            .to_lowercase()
+            .contains("logbook")
+    );
     assert_eq!(Document::open(&other).unwrap().entries.len(), 3);
     assert_eq!(
         std::fs::read(path).unwrap(),

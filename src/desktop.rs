@@ -2,6 +2,7 @@ use egui::*;
 pub mod appearance;
 mod editor;
 mod find;
+pub(crate) mod logbook;
 mod response;
 mod settings;
 pub mod style;
@@ -96,6 +97,7 @@ fn done<T>(job: &mut Option<Job<T>>) -> Option<T> {
 
 #[derive(Default)]
 struct Tab {
+    recording: Option<logbook::Ticket>,
     viewer: viewer::Viewer,
     progress: packetkite::body::wire::Progress,
     tls_controls: tls_ui::Controls,
@@ -160,6 +162,7 @@ impl Tab {
         modal: bool,
         layout: &mut session::Layout,
         check_after: &mut Option<std::time::Instant>,
+        logbook: &mut logbook::PanelState,
     ) {
         let ctx = ui.ctx().clone();
         let popup = Popup::is_any_open(&ctx) || modal;
@@ -236,7 +239,9 @@ impl Tab {
                     self.reply = Some(Err("Cancelled".into()));
                 }
             } else if send || shortcut {
+                self.recording = logbook.ticket();
                 self.dispatch(&ctx, file.take());
+                self.recording = None;
             }
             if let Some((p, _)) = &self.key
                 && store.docs.get(p).map(|f| f.generation) != before
@@ -261,6 +266,7 @@ impl Tab {
 
 type Picker = Job<Result<Option<Command>, String>>;
 pub(crate) struct Desktop {
+    logbook: logbook::PanelState,
     pub(crate) id: u64,
     pub(crate) session: session::State,
     shared: Shared,
@@ -289,6 +295,7 @@ impl Default for Desktop {
     fn default() -> Self {
         Self {
             id: unique(),
+            logbook: Default::default(),
             session: Default::default(),
             shared: Shared::default(),
             tabs: vec![Tab::temporary()],
@@ -546,6 +553,7 @@ impl Desktop {
                     });
                 });
             });
+        self.logbook.show(ui);
         if let Some(msg) = self.message.as_ref().or(store.error.as_ref()) {
             let mut dismiss = false;
             Panel::top("error").show(ui, |ui| {
@@ -627,7 +635,7 @@ impl Desktop {
                     }
                 });
             } else {
-                tab.editor(ui, &mut store, modal || frozen,&mut self.session.layout,&mut self.session.check_after)
+                tab.editor(ui, &mut store, modal || frozen,&mut self.session.layout,&mut self.session.check_after,&mut self.logbook)
             }
         });
         if std::mem::take(&mut tab.save_as) {

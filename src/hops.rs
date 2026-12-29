@@ -3,7 +3,7 @@ use super::*;
 use hyper::{Uri, header};
 use url::Url;
 
-type Hop = (Response<Incoming>, Option<Tls>, Driver, bool);
+type Hop = (Response<Incoming>, Option<Tls>, Driver, bool, u8);
 pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String> {
     let Plan(mut template, opts) = plan;
     let mut entity = crate::body::wire::Entity::prepare(
@@ -15,6 +15,17 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
     .await?;
     let mut private = opts.protected
         || !opts.paths.is_empty()
+        || template.headers().iter().any(|(k, v)| {
+            sensitive(k.as_str()) || k.as_str().ends_with("-key") || v.to_str().is_ok_and(sensitive)
+        })
+        || opts.body.as_ref().is_some_and(|b| {
+            !b.disabled
+                && (late_marker(&mut Vec::new(), b.text.as_bytes())
+                    || sensitive(&b.variables)
+                    || b.rows
+                        .iter()
+                        .any(|f| !f.disabled && (sensitive(&f.key) || sensitive(&f.value))))
+        })
         || template.headers().keys().any(|k| {
             matches!(
                 k.as_str(),
@@ -27,19 +38,15 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
     loop {
         let mut req = template.clone();
         let mut url = Url::parse(&req.uri().to_string()).map_err(|_| "Invalid HTTP destination")?;
-        private |= url.path().to_ascii_lowercase().split('/').any(|s| {
-            matches!(
-                s,
-                "login"
-                    | "signin"
-                    | "token"
-                    | "session"
-                    | "oauth"
-                    | "auth"
-                    | "authorize"
-                    | "password"
-            )
-        }) || url.query_pairs().any(|(k, _)| sensitive(&k));
+        private |= capture::private_path(url.path())
+            || url.query_pairs().any(|(k, v)| {
+                sensitive(&k)
+                    || sensitive(&v)
+                    || matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "key" | "auth" | "pwd" | "pass"
+                    )
+            });
         if let Some((key, value)) = &opts.query {
             if url.query_pairs().any(|(k, _)| k == key.as_str()) {
                 return Err("Query already contains the API key name".into());
@@ -212,6 +219,7 @@ pub(super) async fn run(plan: Plan, roots: RootCertStore) -> Result<Hop, String>
             tls,
             driver,
             private || opts.tls.policy.restricted(),
+            redirects,
         ));
     }
 }
@@ -228,10 +236,24 @@ pub(super) fn markers(s: &[u8]) -> bool {
         "api-key",
         "credential",
         "authorization",
-        "set-cookie",
-        "sessionid",
-        "session_id",
+        "session",
         "private key",
+        "private_key",
+        "bearer",
+        "basic ",
+        "digest ",
+        "cookie",
+        "passwd",
+        "access_key",
+        "access-key",
+        "accesskey",
+        "x-auth",
+        "signature",
+        "pwd",
+        "pass=",
+        "auth=",
+        "jwt",
+        "key=",
     ]
     .iter()
     .any(|key| memchr::memmem::find(s, key.as_bytes()).is_some())

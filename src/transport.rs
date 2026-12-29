@@ -1,4 +1,6 @@
 //! Direct, single-exchange HTTP. Dropping the exchange also cancels the IO driver.
+#[path = "capture.rs"]
+pub mod capture;
 #[path = "hops.rs"]
 mod hops;
 use crate::request::Plan;
@@ -99,7 +101,8 @@ impl std::fmt::Debug for Reply {
 }
 
 pub struct Reply {
-    pub spool: Option<crate::body::store::Spool>,
+    pub redirects: u8,
+    pub spool: Option<Arc<crate::body::store::Spool>>,
     pub saved: bool,
     pub invalid_json: bool,
     pub history: Option<crate::tls::Summary>,
@@ -215,6 +218,7 @@ impl Previous {
             _ => return Err("Unknown HTTP version".into()),
         };
         Ok(Reply {
+            redirects: 0,
             spool: None,
             saved: false,
             invalid_json: false,
@@ -306,11 +310,12 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     } else {
         None
     };
-    let (mut response, tls, driver, sensitive) =
+    let (mut response, tls, driver, sensitive, redirects) =
         tokio::time::timeout_at(deadline, hops::run(plan, roots))
             .await
             .map_err(|_| "Timed out waiting for response")??;
     let mut reply = Reply {
+        redirects,
         spool: None,
         saved: false,
         invalid_json,
@@ -410,7 +415,7 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
             }
         }
     }
-    reply.spool = writer.finish().await;
+    reply.spool = writer.finish().await.map(Arc::new);
     if reply.interrupted.is_none()
         && let Some((mut f, tmp, path)) = target
     {
