@@ -1,6 +1,6 @@
 # PacketKite
 
-Native HTTP client for Windows, Linux and macOS. M2e.1 editor and structured inspection review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
+Native HTTP client for Windows, Linux and macOS. M2f Logbook and HAR review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
 
 ## Appearance
 
@@ -304,6 +304,39 @@ links. Explicit downloads and exports can include sensitive content.
 See the [final M2e.1 review](measurements/BODIES_1_FINAL.md) and
 [earlier measurements](measurements/BODIES_1.md).
 
+## Window Logbook and HAR
+
+Expand **Logbook** above the status bar and drag the grip under its
+controls to resize it.
+**Keep log** starts off in every window. It records future HTTP sends from
+temporary and saved requests in that window. Collapse the panel to keep
+working, or turn off recording to pause it. Select a row to read a snapshot.
+The time is UTC. A status followed by ! indicates an interrupted response.
+Inspection pages through retained bytes in 8 KiB chunks, showing Hex for
+NUL or invalid UTF-8. It never submits a request.
+
+**Clear log** leaves the switch and every tab's latest result alone, even
+when requests are pending. At 256 reserved entries the next send stops
+recording and displays a warning. Clear and re-enable to resume. Closing
+the window discards its history. Normal session restoration still applies
+to eligible latest tab results.
+
+**Export HAR…** snapshots completed rows when clicked, including failures
+and cancellations. Choose a **new filename**. Cancelling leaves the log
+alone. A started export can finish after Clear or window close. On Windows
+a temporary PacketKite process hosts the native dialog and receives no history.
+Dismiss it and wait for confirmation before quitting. Large HAR files can
+exceed the size of the recorded bodies by about one third due to Base64.
+
+This is a redacted diagnostic view. It keeps at most 32 headers per side,
+32 query pairs with values masked and 8 KiB of eligible request text.
+Protected exchanges, file and binary uploads, multipart metadata and
+suspect bodies are withheld. Unavailable or partial data is marked.
+The existing 256 MiB per body and 512 MiB process spool caps still apply.
+**Review exports before sharing.** Unmarked secrets, opaque application
+data and personal information can evade detection. See the
+[M2f report](measurements/LOGBOOK.md) for precise limits.
+
 ## Manual smoke checklist
 
 1. Run `cargo run --locked --example loopback` in a second shell. Use only synthetic headers. The development server echoes the request. Stop it with Ctrl+C.
@@ -314,8 +347,13 @@ See the [final M2e.1 review](measurements/BODIES_1_FINAL.md) and
 6. In two disposable files, create nested folders, move one request and Ctrl+drag a folder to copy. Reopen both files and check order. Confirm that cancelling a deletion or removal changes neither file.
 7. Close a modified collection tab, cancel, then save. Send a temporary POST to loopback. Change the draft URL, switch layouts, discard a second temporary tab and quit. Relaunch without arguments with the server stopped. Check the latest draft, previous result, active tab, layout and absence of the discarded tab.
 
+8. Record two loopback sends in one window and leave a second window off.
+   Pause recording, send again and inspect both historical rows. Cancel
+   Save As, then export to a new file. Clear while a delayed request runs.
+   Confirm no late row appears and restart with the HAR still present.
+
 ## Review scope
 
-Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each within a shared 8 MiB budget. Raw and Hex views use 16 KiB pages. Logbook remains outside this milestone.
+Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each within a shared 8 MiB budget. Raw and Hex views use 16 KiB pages.
 
 [Measurements and captures](measurements/README.md) · [Architecture](ARCHITECTURE.md) · [Milestones](PROGRESS.md)

@@ -1,3 +1,5 @@
+[M2f window Logbook, HAR, privacy, native workflows and resource measurements](LOGBOOK.md)
+
 [M2e.1 completion, native input, persistence and controlled transfer comparison](BODIES_1_FINAL.md)
 
 [M2e.1 editing memory, byte selection, structured inspection and retention](BODIES_1.md)

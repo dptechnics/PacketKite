@@ -1,5 +1,26 @@
 # PacketKite handoff
 
+## M2f review checkpoint
+
+Implementation and Rust regressions at `777c8e5` on
+`feature/m2f-logbook-har`. Local master remains at M2e.1 `53def24`.
+[Report, measurements and screenshots](measurements/LOGBOOK.md).
+
+* Software 142 and glow 141 enabled tests passed. Release integration
+  tests passed 38 plus two standalone workloads and 11 Logbook tests.
+  Independent HAR controls passed. Postman compiled rules accepted 44
+  documents and rejected three malformed cases.
+* Windows isolated automation covered a five-window session, two tabs,
+  250 entries, large export, cancellation, Clear, resize and restart.
+  The Windows HAR chooser runs in a short-lived invocation of the same
+  executable to isolate observed native dialog handle growth.
+* Warm median 38.782 ms. Empty private WS 9.703 MiB. Recording-on 100
+  MiB trials peaked at most 5.605 MiB above ready private WS. Repeated
+  clears released scratch data and held handle counts steady.
+* Owner review pending. Confirm privacy trade-offs, the 256-entry stop,
+  snapshot policy and picker lifetime. Other OS and third-party HAR
+  readers remain unverified. Stop here before comprehensive M2 review.
+
 ## Final M2e.1 pass
 
 Stop for review on `feature/m2e-body-editors-response-viewers`. Master
@@ -115,7 +136,7 @@ direct original-schema validation remain open. See also the
   - [ ] M2c Authentication and variables
   - [ ] M2d TLS diagnostics
   - [ ] M2e Bodies and viewers
-  - [ ] M2f Logbook and HAR
+  - [x] M2f Logbook and HAR implementation (pending review)
 - [ ] M3 WebSockets
 - [ ] M4 OpenAPI
 - [ ] M5 Distribution and updates

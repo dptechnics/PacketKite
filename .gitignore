@@ -29,7 +29,10 @@ target/
 !/measurements/tls/
 !/measurements/access/
 !/measurements/session/
+!/measurements/logbook/
 /measurements/*/*
+!/measurements/logbook/*.png
+!/measurements/logbook/*.csv
 !/measurements/bodies/*.png
 !/measurements/bodies/*.csv
 !/measurements/bodies-1-final/*.csv

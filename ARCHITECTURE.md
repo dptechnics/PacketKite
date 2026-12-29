@@ -1,4 +1,50 @@
-# PacketKite through M2e.1
+# PacketKite through M2f
+
+## M2f window history
+
+A Desktop owns one PanelState independently of the shared document
+store. The Send handler reserves a slot only when enabled. A weak ticket
+crosses asynchronous preparation, picker and vault boundaries. Cancelled
+preparation leaves no visible exchange. Empty abandoned reservations
+are reclaimed at the next reservation. A successful preparation installs
+a sanitized request immediately before transport. Rows sort by monotonic
+start and identity, independently of completion or the wall clock.
+The result cell is write-once. Dropping an active recording fills it with
+a cancellation if no outcome won the race. Clear swaps storage generations
+and forgets all slots and the inspector job. No worker has an insertion
+channel. A late worker can at most finish an unreachable old slot.
+
+The HTTP capture module borrows the plan before sending and the reply at
+completion. The log retains neither. It applies the protected-operation
+flag before inspecting resolved fields. The hop layer protects cookies,
+auth, selected uploads and restricted TLS. Response scanning carries 16
+bytes across blocks. A match releases the automatic spool. This is
+heuristic for arbitrary server output. See [policy and tests](measurements/LOGBOOK.md).
+The log has no session, preference or document serializer.
+
+Large bodies share immutable Arc spools with the viewer. Small eligible
+previews append to one anonymous file per window generation on a blocking
+worker. A mutex serializes append and seek/read. Each range has fixed
+bounds. The underlying file owns its entire byte reservation through the
+last reference, including outstanding snapshots. Storage failure leaves
+metadata. The eight-MiB preview budget belongs to live responses only.
+
+Inspection uses the same range reader as the viewer with separate selection,
+page and job state. Export freezes completed slots before opening the native
+picker. Requests that finish later are excluded. Running blocking jobs
+can outlive their windows. The worker streams one entry at a time into a
+sibling temporary file, flushes, syncs and publishes without replacement.
+No existing destination is opened for writing. The picker and worker
+can hold the selected generation until completion. Closing the window
+while choosing drops the awaiting job, so a later dialog result is
+ignored. An already started blocking write can finish. On Windows only,
+a transient invocation of the same executable opens the native Save As
+dialog before normal launch parsing. It gets no trace data or destination
+arguments. It returns a UTF-16LE path over a private stdout pipe, or
+empty output on cancellation. This isolates persistent Windows shell
+allocations observed in repeated dialog tests. Dismiss an outstanding
+dialog to allow worker shutdown. Other platforms use rfd asynchronously. See the M2f report for HAR
+conventions and resource measurements.
 
 ## M2e.1 completion pass
 
