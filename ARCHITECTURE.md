@@ -727,3 +727,14 @@ resave. Local reference files are input only. Resolution is limited to
 24 hops, 64 files and 8 MiB of additional input under the selected folder.
 The YAML adapter accepts a conservative block-root subset and validates
 the patched document by parsing it again and comparing the unowned data.
+
+## Update checks
+
+The shared Store owns a single coordinator. Its first rendered toolbar
+starts a check only in builds with a release key. Manual and automatic
+checks share a cancellable job. The client has a fixed origin, independent
+Mozilla trust roots, no client identity, a five-second timeout and a
+64 KiB metadata limit. The envelope contains the exact signed payload.
+AWS-LC verifies Ed25519 before parsing release data. Signed HTTPS URLs
+are available to copy only on explicit action. No installer is fetched.
+See packaging/README.md for the deployment contract and rotation process.

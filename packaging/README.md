@@ -1,0 +1,47 @@
+# PacketKite local test packages
+
+Build from a clean tracked checkout. Run `cargo build --release --locked`
+with the native stable toolchain and the default software backend.
+The script only packages existing binaries. It needs Python 3.11 or
+later, Git, Cargo, cached source dependencies and an unused output path.
+
+| Target | Local command | Additional prerequisites |
+|---|---|---|
+| Windows x64 | `python -B packaging/bundle.py target/dist --msi` | 64-bit Python 3.11 or 3.12 with msilib |
+| Linux x86_64 | `python3 -B packaging/bundle.py target/dist` | dpkg-deb, rpmbuild, appimagetool |
+| Linux aarch64 | `python3 -B packaging/bundle.py target/dist` | dpkg-deb and tar |
+| macOS | `python3 -B packaging/bundle.py target/dist` | Build both Apple targets with Cargo --target, then use lipo and hdiutil |
+
+The native MSI uses Program Files and adds kite to the machine PATH at
+installation. Portable ZIP users can launch packetkite.exe or run
+`.\kite.exe` in the extracted folder. Optional PATH changes are manual.
+On macOS the command is in PacketKite.app/Contents/MacOS. Linux system
+packages put both executables in /usr/bin. No file associations,
+automatic installation, startup agents or background services.
+
+The script packages the tracked source at HEAD, the lockfile, GPL text,
+current-target dependency inventory and available license files.
+Review the inventory for missing notices and non-code assets. Build and
+test on each target, verify dependencies and compare the checksum file.
+These are private, unsigned test artifacts. Do not distribute them.
+
+## Release feed contract
+
+The app stays offline unless PACKETKITE_RELEASE_PUBLIC_KEY was set at
+compile time to a base64-encoded 32-byte Ed25519 public key. Configure it
+only after reviewing deployment of the fixed HTTPS origin packetkite.dev
+and /releases/stable.json. The response is a JSON object with two
+base64 strings named payload and signature. Sign exactly the decoded
+UTF-8 payload bytes. Include version, released and expires (Unix seconds),
+security (boolean), notes (URL), and artifacts (array of target, url, size
+in bytes and sha256 in hex). Use one target per Rust OS-architecture pair
+such as windows-x86_64 or macos-aarch64. The universal DMG can appear
+under both Mac target keys. All URLs must use the official HTTPS origin
+and /releases/ prefix. Development tests generate ephemeral test keys.
+
+Keep the private signing key offline. Before rotating, ship a transition
+build through the currently trusted channel with the replacement public
+key. Coordinate the switch with an overlap period and a documented
+manual recovery path for clients that miss the transition. Verify live
+metadata, native installation, uninstallation and signing separately
+before any public release.

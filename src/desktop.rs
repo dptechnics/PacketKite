@@ -7,6 +7,7 @@ mod response;
 mod settings;
 mod socket;
 pub mod style;
+mod updates;
 mod vault;
 use packetkite::{
     request::Draft,
@@ -435,6 +436,13 @@ impl Desktop {
     }
     pub(crate) fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        if self.opening.is_none()
+            && !self.closing
+            && let Some(path) =
+                ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned()))
+        {
+            self.opening = Some(Job::blocking(&ctx, move || Command::path(&path).map(Some)))
+        }
         self.poll(&ctx);
         let shared = self.shared.clone();
         let Ok(mut store) = shared.lock() else {
@@ -533,6 +541,11 @@ impl Desktop {
             self.organize.filter.clear();
         }
         self.toolbar(ui, &mut store);
+        store.updates.request(&ctx, false);
+        if store.updates.poll() {
+            store.wake()
+        }
+        store.updates.show(ui);
         let mode = ctx.options(|o| o.theme_preference);
         if store.preference != Some(mode) {
             store.preference = Some(mode);

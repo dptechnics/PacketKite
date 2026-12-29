@@ -1,6 +1,11 @@
 # PacketKite
 
-Native HTTP client for Windows, Linux and macOS. M2f Logbook and HAR review build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE). No account, telemetry, browser runtime or update service.
+Native HTTP and WebSocket client for Postman v2.1 and OpenAPI 3 files.
+Development build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE).
+No account, telemetry or browser runtime. The local build has no release
+key and makes no live update requests. Help → Check for updates reports
+when verification is unavailable. See [packaging](packaging/README.md)
+and [validation limits](PROGRESS.md).
 
 ## Appearance
 

@@ -1,5 +1,22 @@
 # PacketKite handoff
 
+## Distribution engineering and cross-feature review
+
+Added one process-level signed release check with an isolated TLS client,
+Help refresh and a compile-time key gate. The development build remains
+offline. Local tests use ephemeral signing keys, fake transport, timeout,
+shutdown, concurrent HTTP, signature rejection, target selection, expiry
+and stable version ordering. No live feed, signing, install or publication.
+
+The updated socket timeline pages through 4 KiB slices and releases its
+lock before painting. Socket.IO supports multiple attachment lines and
+explicit empty-array ACKs. tools/socket_windows.py drove the x64 release
+GUI through a 19-byte binary send, pong and close 1000 on loopback.
+Private working set was 11,472,896 bytes before Connect and 12,623,872
+after Send. No reconnect over 1.5 s after restart, unchanged input bytes.
+Earlier M3 limits on preview length, single attachment and ACKs are
+superseded. Remaining limitations in the earlier reports still apply.
+
 ## OpenAPI implementation and review
 
 Windows x64. Built from the WebSocket checkpoint 73341a0. Locked tests

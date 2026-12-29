@@ -1,4 +1,4 @@
-# PacketKite M0 through M2f third-party notices
+# PacketKite desktop third-party notices
 
 PacketKite is licensed under [GPL-3.0-only](LICENSE). The following direct
 dependencies retain their upstream licenses. Versions come from [Cargo.lock](Cargo.lock).

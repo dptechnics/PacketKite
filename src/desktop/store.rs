@@ -19,6 +19,7 @@ pub(super) struct Binding {
 }
 #[derive(Default)]
 pub(crate) struct Store {
+    pub(super) updates: super::updates::Updates,
     pub(super) vault: super::vault::Vault,
     pub(super) jars: HashMap<PathBuf, packetkite::access::SharedJar>,
     pub(super) privacy: super::session::Privacy,

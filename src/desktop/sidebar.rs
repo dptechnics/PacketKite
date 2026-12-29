@@ -246,6 +246,10 @@ impl Desktop {
                         }
                     });
                     ui.menu_button("Help", |ui| {
+                        if ui.button("Check for updates").clicked() {
+                            s.updates.request(&ctx, true);
+                            ui.close()
+                        }
                         if ui.button("About PacketKite").clicked() {
                             self.about = true;
                             ui.close()
