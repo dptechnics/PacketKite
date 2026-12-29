@@ -26,7 +26,11 @@ pub(super) fn show(
         .spacing(vec2(32., 16.))
         .show(ui, |ui| {
             ui.weak("Format");
-            ui.label("Postman Collection v2.1");
+            ui.label(if file.doc.is_openapi() {
+                "OpenAPI 3"
+            } else {
+                "Postman Collection v2.1"
+            });
             ui.end_row();
             ui.weak("Source");
             ui.monospace(path.file_name().unwrap_or_default().to_string_lossy())
@@ -79,7 +83,7 @@ impl PanelState {
         }
         if let Some(result) = done(&mut self.export) {
             self.notice = result.err().unwrap_or_else(|| {
-                "Exported collection and payloads. Recipients may need to relink files.".into()
+                "Export complete. Review any exclusions and file references.".into()
             })
         }
         let before = file.generation;
@@ -172,7 +176,17 @@ impl PanelState {
                 }
             }
             _ => {rename = show(ui, path, file, &store.global, local);
-if ui.add_enabled(self.export.is_none(),Button::new("Export for Postman…")).on_hover_text("Create a separate collection and extract embedded payloads. Choose an empty directory.").clicked(){
+if file.doc.is_openapi(){
+ ui.label(file.doc.diagnostics());
+ ui.weak("Postman conversion omits WebSockets and contract schemas. Check unsupported operations before exporting.");
+ if ui.add_enabled(self.export.is_none(),Button::new("Export clean OpenAPI…")).clicked(){
+ let doc=file.doc.clone();self.export=Some(Job::blocking(&ctx,move||{
+ let path=rfd::FileDialog::new().set_title("New clean OpenAPI file").save_file().ok_or("Export cancelled")?;
+ doc.clean_openapi(&path)
+ }))
+ }
+ }
+ if ui.add_enabled(self.export.is_none(),Button::new("Export for Postman…")).on_hover_text("Create a separate collection and extract embedded payloads. Choose an empty directory.").clicked(){
  let doc=file.doc.clone();let edits=file.edits.clone();
  self.export=Some(Job::blocking(&ctx,move||{
  let dir=rfd::FileDialog::new().set_title("Choose an empty export folder").pick_folder().ok_or("Export cancelled")?;

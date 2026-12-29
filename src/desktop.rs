@@ -362,7 +362,7 @@ impl Desktop {
                 self.local_active = false;
                 let shared = self.shared.clone();
                 if let Ok(mut store) = shared.lock() {
-                    if !entry.openapi {
+                    {
                         store.load(&entry.path, ctx);
                         self.expanded.insert(entry.path.clone());
                     }

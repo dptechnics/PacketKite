@@ -225,7 +225,7 @@ impl Desktop {
         self.quit = false;
         let mut paths = Vec::new();
         for e in s.global.iter().chain(&self.local) {
-            if !e.openapi && !e.missing && !paths.contains(&e.path) {
+            if !e.missing && !paths.contains(&e.path) {
                 paths.push(e.path.clone())
             }
         }
@@ -236,6 +236,42 @@ impl Desktop {
             name: "New Request".into(),
             focus: true,
         });
+    }
+    pub(super) fn open_api_chooser(&mut self, ctx: &Context) {
+        self.organize.target = Target {
+            window: self.id,
+            ..Default::default()
+        };
+        self.organize.picker = Some(Job::blocking(ctx, || {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("New OpenAPI document")
+                .add_filter("OpenAPI YAML or .openapi.json", &["yaml", "yml", "json"])
+                .set_file_name("api.yaml")
+                .save_file()
+            else {
+                return Ok(None);
+            };
+            let name = path
+                .file_name()
+                .and_then(|v| v.to_str())
+                .unwrap_or_default();
+            if !name.ends_with(".yaml")
+                && !name.ends_with(".yml")
+                && !name.ends_with(".openapi.json")
+            {
+                return Err("Use .yaml, .yml or .openapi.json for a new contract".into());
+            }
+            if path.exists() || path.is_symlink() {
+                return Err("Choose a new file".into());
+            }
+            let file = path
+                .parent()
+                .ok_or("Missing directory")?
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .join(name);
+            Ok(Some(Work::Create(file, None, None)))
+        }))
     }
     pub(super) fn chooser(
         &mut self,
@@ -267,7 +303,10 @@ impl Desktop {
                 } else {
                     "New Collection"
                 })
-                .add_filter("Postman Collection", &["json"])
+                .add_filter(
+                    "Collection (.json) or OpenAPI (.openapi.json, .yaml)",
+                    &["json", "yaml", "yml"],
+                )
                 .set_file_name("collection.json");
             if let Some(dir) = directory {
                 dialog = dialog.set_directory(dir)

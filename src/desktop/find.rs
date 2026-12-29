@@ -25,7 +25,7 @@ impl Search {
             self.hits.clear();
             let paths: Vec<_> = entries
                 .iter()
-                .filter(|e| !e.openapi && !e.missing && !s.docs.contains_key(&e.path))
+                .filter(|e| !e.missing && !s.docs.contains_key(&e.path))
                 .map(|e| e.path.clone())
                 .collect();
             if !query.is_empty() && !paths.is_empty() {
@@ -57,6 +57,9 @@ impl Search {
                                 let e = &doc.entries[index];
                                 if name
                                     || folder.is_some()
+                                    || e.documentation
+                                        .as_ref()
+                                        .is_some_and(|doc| doc.to_lowercase().contains(&needle))
                                     || [&e.name, &e.draft.url, &e.draft.method]
                                         .iter()
                                         .any(|v| v.to_lowercase().contains(&needle))

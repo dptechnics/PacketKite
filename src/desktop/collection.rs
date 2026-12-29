@@ -88,6 +88,13 @@ impl Collection {
             return Err("Confirm sending without scripts first".into());
         }
         let d = &self.edits[&id];
+        if e.required_body
+            && d.body.as_ref().is_none_or(|b| {
+                b.disabled || b.text.is_empty() && b.lazy.is_none() && b.bytes.is_empty()
+            })
+        {
+            return Err("Supply the required request body".into());
+        }
         let handshake;
         let head = if let Some(c) = &d.socket {
             handshake = c.handshake(d)?;
@@ -253,6 +260,11 @@ impl Collection {
         ui.add_space(4.);
         if let Some(e) = &entry.blocked {
             ui.colored_label(ui.visuals().warn_fg_color, e);
+        }
+        if let Some(doc) = &entry.documentation {
+            ui.collapsing("Operation details", |ui| {
+                ui.label(doc);
+            });
         }
         if entry.scripts {
             ui.checkbox(

@@ -63,7 +63,7 @@ fn object<'a, 'b>(root: &'a Node<'b>, path: &[usize]) -> Result<&'a Node<'b>> {
         .get(i)
         .ok_or_else(|| "Missing item".into())
 }
-fn count(node: &Node<'_>) -> usize {
+pub(super) fn count(node: &Node<'_>) -> usize {
     if node.get("request").is_some() {
         1
     } else {
@@ -205,7 +205,30 @@ fn prepare(src: &Snapshot, dst: Option<&Snapshot>, op: &Change) -> Result<Vec<Re
         } => {
             let root = Node::parse(&text)?;
             let node = object(&root, from)?;
-            let raw = text[node.span.clone()].to_owned();
+            let mut raw = text[node.span.clone()].to_owned();
+            if let Some(target) = dst
+                && src.0.is_openapi()
+            {
+                if !copy {
+                    return Err("Copy operations out of the contract instead of moving them".into());
+                }
+                if target.0.is_openapi() {
+                    fn detach(v: &mut serde_json::Value) {
+                        if let Some(o) = v.as_object_mut() {
+                            o.remove("x-operation");
+                            o.remove("x-id");
+                        }
+                        if let Some(rows) = v.get_mut("item").and_then(|v| v.as_array_mut()) {
+                            for row in rows {
+                                detach(row)
+                            }
+                        }
+                    }
+                    let mut item = serde_json::from_str(&raw).map_err(err)?;
+                    detach(&mut item);
+                    raw = item.to_string();
+                }
+            }
             let start = offset(&root, from)?;
             let n = count(node);
             let mut to = parent.clone();
@@ -237,7 +260,7 @@ fn prepare(src: &Snapshot, dst: Option<&Snapshot>, op: &Change) -> Result<Vec<Re
                 let i = insert(&mut other, &to, index, &raw)?;
                 ids.splice(i..i, moved);
                 result.push(Revision {
-                    doc: Document::projected(&target.0.path, other)?,
+                    doc: Document::projected(&target.0.path, other, Some(&target.0))?,
                     origins: ids,
                 });
                 if *copy {
@@ -250,7 +273,7 @@ fn prepare(src: &Snapshot, dst: Option<&Snapshot>, op: &Change) -> Result<Vec<Re
         }
     }
     result.push(Revision {
-        doc: Document::projected(&src.0.path, text)?,
+        doc: Document::projected(&src.0.path, text, Some(&src.0))?,
         origins: order,
     });
     Ok(result)
@@ -480,14 +503,30 @@ pub fn create(
         }
         text
     };
-    let mut doc = Document::projected(path, text)?;
+    let api = path.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+        s.ends_with(".openapi.json") || s.ends_with(".yaml") || s.ends_with(".yml")
+    });
+    let mut doc = if copy.is_none() && request.is_none() && api {
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let v = serde_json::json!({"openapi":"3.1.0","info":{"title":name,"version":"1.0.0"},"paths":{}});
+        Document::parse(
+            path,
+            if path.extension().is_some_and(|v| v == "json") {
+                serde_json::to_string_pretty(&v).map_err(err)?
+            } else {
+                serde_yaml_ng::to_string(&v).map_err(err)?
+            },
+        )?
+    } else {
+        Document::projected(path, text, copy.map(|s| s.0.as_ref()))?
+    };
     publish(path, doc.disk(), prior.as_deref())?;
     doc.path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
     Ok(doc)
 }
 /// Explicitly replace only the confirmed external revision, or recreate an absent file.
 pub fn recover(src: &Snapshot, disk: &Disk) -> Result<Revision> {
-    let doc = Document::projected(&src.0.path, src.materialize()?)?;
+    let doc = Document::projected(&src.0.path, src.materialize()?, Some(&src.0))?;
     let prior = match disk {
         Disk::Missing => None,
         Disk::Changed(other) => Some(other.disk()),

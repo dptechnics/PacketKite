@@ -151,6 +151,10 @@ impl Desktop {
                             self.current = self.tabs.len() - 1;
                             ui.close()
                         }
+                        if ui.button("New OpenAPI document…").clicked() {
+                            self.open_api_chooser(&ctx);
+                            ui.close()
+                        }
                         if ui.button("New collection…").clicked() {
                             self.chooser(&ctx, None, None);
                             ui.close()
@@ -487,7 +491,6 @@ impl Desktop {
                                         Some(Action::Change(Work::Edit(path.clone(), None, change)))
                                 }
                                 if !entry.missing
-                                    && !entry.openapi
                                     && let Some(d) = response.dnd_hover_payload::<Drag>()
                                 {
                                     p.rect_stroke(
@@ -540,7 +543,7 @@ impl Desktop {
                                         ui.close();
                                         action = Some(Action::NewCollection)
                                     }
-                                    if !entry.openapi && !entry.missing {
+                                    if !entry.missing {
                                         if ui.button("Collection settings").clicked() {
                                             action = Some(Action::Settings(path.clone()));
                                             ui.close()
@@ -621,9 +624,7 @@ impl Desktop {
                                     });
                                 }
                                 if open && (!entry.missing || file.is_some()) {
-                                    if entry.openapi {
-                                        ui.weak("OpenAPI · discovery only");
-                                    } else if let Some(file) = file {
+                                    if let Some(file) = file {
                                         if let Some(cmd) = tree(
                                             ui,
                                             file,
@@ -656,9 +657,7 @@ impl Desktop {
             }
             Some(Action::Expand(entry)) => {
                 if !self.expanded.remove(&entry.path) {
-                    if !entry.openapi {
-                        s.load(&entry.path, &ctx)
-                    }
+                    s.load(&entry.path, &ctx);
                     self.expanded.insert(entry.path);
                 }
                 self.bind(&ctx, s);
@@ -679,7 +678,7 @@ impl Desktop {
                     .global
                     .iter()
                     .chain(&self.local)
-                    .any(|e| e.path == p && !e.openapi && !e.missing)
+                    .any(|e| e.path == p && !e.missing)
                 {
                     return;
                 }
@@ -772,7 +771,11 @@ fn tree(
                 || name_match
                 || row.request().is_some_and(|id| {
                     let d = file.edits.get(&id).unwrap_or(&file.doc.entries[id].draft);
-                    d.method.to_lowercase().contains(&query)
+                    file.doc.entries[id]
+                        .documentation
+                        .as_ref()
+                        .is_some_and(|v| v.to_lowercase().contains(&query))
+                        || d.method.to_lowercase().contains(&query)
                         || d.url.to_lowercase().contains(&query)
                 })
             {
@@ -832,6 +835,23 @@ fn tree(
             org.selected = Some((path.clone(), row.at.clone(), row.name(file).into()));
         }
         response.context_menu(|ui| {
+            if file.doc.is_openapi()
+                && row.request().is_some()
+                && let Some((&index, parent)) = row.at.split_last()
+                && ui.button("Duplicate as variant").clicked()
+            {
+                clicked = Some(Action::Change(Work::Edit(
+                    path.clone(),
+                    None,
+                    Change::Transfer {
+                        from: row.at.clone(),
+                        parent: parent.to_vec(),
+                        at: index + 1,
+                        copy: true,
+                    },
+                )));
+                ui.close()
+            }
             if row.request().is_none() && ui.button("Folder authentication…").clicked() {
                 clicked = Some(Action::FolderSettings(path.clone(), row.at.clone()));
                 ui.close();

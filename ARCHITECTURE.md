@@ -715,3 +715,15 @@ dropped sender also signals close. The timeline retains up to 1000
 events and 4 MiB of payload per tab with 16 MiB shared payload permits.
 Metadata and in-flight frames cost additional memory. Protocol events
 and application payloads never enter the HTTP Logbook or saved session.
+
+## OpenAPI adapter
+
+The worker owns the physical contract and an editor projection. A source
+patch updates only the versioned x-packetkite root value. The workspace
+stores folder order, request differences and custom rows. Binding checks
+method, path and operationId together. A lost binding invalidates the
+saved view, leaves the contract available and prevents a destructive
+resave. Local reference files are input only. Resolution is limited to
+24 hops, 64 files and 8 MiB of additional input under the selected folder.
+The YAML adapter accepts a conservative block-root subset and validates
+the patched document by parsing it again and comparing the unowned data.

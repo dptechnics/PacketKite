@@ -1,5 +1,25 @@
 # PacketKite handoff
 
+## OpenAPI implementation and review
+
+Windows x64. Built from the WebSocket checkpoint 73341a0. Locked tests
+passed, including JSON/YAML 3.0.4, 3.1.2 and 3.2.1 loopback requests,
+local reference resolution, cycles, remote rejection, exact clean YAML,
+end markers, conversion, variant saves, no-op saves and operation removal.
+Formatting, Clippy and release build passed. The isolated Windows build
+opened with-extension.yaml and showed listDevices, Ask on use, a variant
+and Live telemetry. The temporary file remained unchanged. One launch
+took 319.8 ms to visible, 10.305 MiB private working set before selection,
+0 CPU seconds measured across 2 s after selection. After tightening
+expansion bounds and tag search, reran Clippy and contract tests.
+
+Limits include conservative YAML syntax, first server, first media type
+and first security alternative, simple scalar parameters and example
+arrays. Missing bindings disable saved overrides and require manual
+source reconciliation. No full schema form, reassignment wizard, complex
+object serializers or comprehensive conversion of examples. Native
+dialogs and external consumers need more coverage. Other platforms unrun.
+
 ## M3 implementation and review
 
 M2f reviewed against §2.20 and the recorded trials. Retain the visible

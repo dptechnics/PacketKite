@@ -62,7 +62,7 @@ actions. Global saves paths and display metadata in `global.json` alongside
 the appearance setting. Remove drops the reference and leaves the file
 and open tabs intact. Locate and Retry repair missing references. Local
 Directory scans only the top level, and only **Add to Global** promotes an
-entry from that list. OpenAPI is identified for discovery only.
+entry from that list. OpenAPI editing is described below.
 
 Use **+** or Ctrl+N for a draft, Ctrl+W to close a tab and Ctrl+S to save
 the active collection across windows. Use Cmd on macOS. Send captures the
@@ -370,3 +370,15 @@ as a JSON array. For Custom Binary choose Design record layout and load
 the gateway example or build fields manually. Use a length row immediately
 before its payload. Named messages and namespace auth are file content.
 Keep sensitive literals out of them. The timeline is private to the tab.
+
+## OpenAPI smoke check
+
+Use File → New OpenAPI document for a .yaml, .yml or .openapi.json
+contract. On a disposable copy of fixtures/openapi/with-extension.yaml,
+expand Untagged, select listDevices and review Operation details.
+Right-click the operation, choose Duplicate as variant, rename the copy
+and edit its headers. Save, reopen and check the variant. Collection
+settings offers clean export to a new file and Postman export to an
+empty directory. An unchanged operation does not insert an extension.
+Bindings use method, path and operationId. Review diagnostics in settings
+after an external change. Relative servers use a base_url variable.

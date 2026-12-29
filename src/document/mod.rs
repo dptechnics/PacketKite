@@ -1,6 +1,7 @@
 //! Source-preserving Postman v2.1 adapter. All parsing and writes run off the UI thread.
 mod json;
 mod mixed;
+mod openapi;
 pub mod profile;
 pub mod structure;
 mod url;
@@ -21,6 +22,8 @@ pub enum Item {
     Request(usize),
 }
 pub struct Entry {
+    pub documentation: Option<String>,
+    pub required_body: bool,
     id: Option<String>,
     /// Fingerprint of the complete item for conservative offline tab matching.
     pub folder: Vec<usize>,
@@ -70,6 +73,7 @@ pub struct Document {
     pub tree: Vec<Item>,
     pub entries: Vec<Entry>,
     pub profile: profile::Profile,
+    contract: Option<openapi::Contract>,
     original: Option<String>,
     source: String,
 }
@@ -256,6 +260,8 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
         }
     }
     Entry {
+        documentation: req.string("description"),
+        required_body: req.get("x-required-body").is_some(),
         id: None,
         folder: vec![],
         fingerprint: [0; 32],
@@ -291,6 +297,14 @@ fn walk(
         if let Some(req) = child.get("request") {
             tree.push(Item::Request(entries.len()));
             let mut value = entry(name, req, policy.inherit(child));
+            if let Some(error) = req.string("x-blocked") {
+                value.blocked = Some(error)
+            }
+            if value.required_body
+                && let Some(b) = value.draft.body.as_ref()
+            {
+                value.draft.body = Some(std::sync::Arc::new(b.open()?));
+            }
             if mixed::socket(child) {
                 let mut obj: serde_json::Value =
                     serde_json::from_str(req.raw).map_err(|e| e.to_string())?;
@@ -350,6 +364,19 @@ impl Document {
         Self::parse(path, read(path)?)
     }
     fn parse(path: &Path, source: String) -> Result<Self, String> {
+        let is_json = source
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .starts_with('{');
+        let is_api = !is_json
+            || ((source.contains("openapi") || source.contains("\\u"))
+                && Node::parse(&source)?.get("openapi").is_some());
+        let (contract, physical, source) = if is_api {
+            let (contract, projected) = openapi::Contract::open(path, &source)?;
+            (Some(contract), Some(source), projected)
+        } else {
+            (None, None, source)
+        };
         let (source, original) = if source.contains("websockets")
             || source.contains("\\u")
             || source.contains("__packetkite_virtual_ws")
@@ -391,14 +418,15 @@ impl Document {
             profile,
             entries,
             source,
-            original,
+            original: physical.or(original),
+            contract,
         })
     }
 
     fn disk(&self) -> &str {
         self.original.as_deref().unwrap_or(&self.source)
     }
-    fn projected(path: &Path, text: String) -> Result<Self, String> {
+    fn projected(path: &Path, text: String, owner: Option<&Self>) -> Result<Self, String> {
         let text = if text.contains("__packetkite_virtual_ws")
             || text.contains("websockets")
             || text.contains("\\u")
@@ -409,6 +437,29 @@ impl Document {
         };
         if text.len() > MAX_SOURCE as usize {
             return Err("Collection exceeds 32 MiB".into());
+        }
+        if let Some(doc) = owner
+            && let Some(contract) = &doc.contract
+        {
+            let disk = contract.render(doc.disk(), &text)?;
+            if disk.len() > MAX_SOURCE as usize {
+                return Err("Contract exceeds 32 MiB".into());
+            }
+            let result = Self::parse(path, disk)?;
+            if result.entries.len()
+                != Node::parse(&text)?
+                    .get("item")
+                    .map(|a| a.items.iter().map(structure::count).sum::<usize>())
+                    .unwrap_or_default()
+                    + result
+                        .entries
+                        .iter()
+                        .filter(|e| e.draft.socket.is_some())
+                        .count()
+            {
+                return Err("Operation bindings changed. Reopen the contract.".into());
+            }
+            return Ok(result);
         }
         Self::parse(path, text)
     }
@@ -579,7 +630,7 @@ impl Document {
         if self.original.is_none() && output.len() as u64 > MAX_SOURCE {
             return Err("Collection exceeds 32 MiB".into());
         }
-        Self::projected(&self.path, output).map(Some)
+        Self::projected(&self.path, output, Some(self)).map(Some)
     }
 
     /// Extract only embedded bodies. Ordinary entries retain their original bytes.

@@ -258,7 +258,7 @@ impl Store {
                         path: path.clone(),
                         name: file.doc.name.clone(),
                         missing: false,
-                        openapi: false,
+                        openapi: file.doc.is_openapi(),
                     },
                     ctx,
                 );
