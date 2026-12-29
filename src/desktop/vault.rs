@@ -384,7 +384,7 @@ impl Tab {
         let download = std::mem::take(&mut self.tls_controls.download);
         let ui = ctx.clone();
         let recording = self.recording.take();
-        let socket = self.socket.pending.take();
+        let mut socket = self.socket.pending.take();
         self.active = Some(Job::spawn(ctx, async move {
             let mut op = tokio::task::spawn_blocking(move || op.prepare())
                 .await
@@ -466,6 +466,11 @@ impl Tab {
                     .map_err(|_| "Cannot inspect upload")??;
                 }
             }
+            if let Some((_, cfg)) = &socket
+                && cfg.protocol == "socket.io"
+            {
+                op.namespace_auth(&cfg.namespace_auth, None)?;
+            }
             let password = op.tls.client_auth() && op.tls.password == Some(true);
             let id = tls_ui::password_id(&op.tls);
             if password {
@@ -474,6 +479,11 @@ impl Tab {
             let mut answers = vault.resolve(&path, &name, &op, tx, ui.clone()).await?;
             if password {
                 files.password = answers.remove(&id).map(zeroize::Zeroizing::new);
+            }
+            if let Some((_, cfg)) = &mut socket
+                && cfg.protocol == "socket.io"
+            {
+                cfg.namespace_auth = op.namespace_auth(&cfg.namespace_auth, Some(&answers))?
             }
             let mut plan = op.finish(&answers, jar)?;
             if let Some(path) = destination {

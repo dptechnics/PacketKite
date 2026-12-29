@@ -209,6 +209,53 @@ impl Resolver<'_> {
     }
 }
 impl Operation {
+    /// Resolve only JSON string values on an ephemeral namespace CONNECT
+    /// copy. The discovery pass collects the same Ask-on-use IDs as HTTP.
+    pub fn namespace_auth(
+        &mut self,
+        template: &str,
+        answers: Option<&Answers>,
+    ) -> Result<String, String> {
+        if template.is_empty() {
+            return Ok(String::new());
+        }
+        if template.len() > 65536 {
+            return Err("Namespace auth exceeds 64 KiB".into());
+        }
+        let mut value: serde_json::Value =
+            serde_json::from_str(template).map_err(|_| "Invalid namespace auth JSON")?;
+        if !value.is_object() {
+            return Err("Namespace auth must be a JSON object".into());
+        }
+        let mut r = Resolver {
+            vars: &self.vars,
+            answers,
+            required: Default::default(),
+            remaining: 65536,
+            steps: 0,
+        };
+        fn visit(v: &mut serde_json::Value, r: &mut Resolver) -> Result<(), String> {
+            match v {
+                serde_json::Value::Object(o) => {
+                    for x in o.values_mut() {
+                        visit(x, r)?
+                    }
+                }
+                serde_json::Value::Array(a) => {
+                    for x in a {
+                        visit(x, r)?
+                    }
+                }
+                serde_json::Value::String(s) => *s = r.expand(s, &mut vec![])?,
+                _ => {}
+            }
+            Ok(())
+        }
+        visit(&mut value, &mut r)?;
+        self.required.extend(r.required);
+        Ok(value.to_string())
+    }
+
     pub fn prepare(d: &Draft, p: &Profile, folder: &[usize]) -> Result<Self, String> {
         let fallback = Auth::default();
         let (auth, _) = p.effective(folder, d.auth.as_deref().unwrap_or(&fallback));
@@ -259,14 +306,39 @@ impl Operation {
         draft.auth = None;
         draft.tls = None;
         let mut auth = self.auth.clone();
-        let mut expand = |t: &str| r.expand(t, &mut vec![]);
+        let mut expand_url = |mut t: &str| -> Result<String, String> {
+            if draft.encoded_params.is_empty() {
+                return r.expand(t, &mut vec![]);
+            }
+            let mut out = String::new();
+            while let Some((before, tail)) = t.split_once("{{") {
+                let (name, rest) = tail.split_once("}}").ok_or("Unclosed URL variable")?;
+                out.push_str(before);
+                let expanded = r.expand(&format!("{{{{{name}}}}}"), &mut vec![])?;
+                if draft.encoded_params.iter().any(|v| v == name) {
+                    for b in expanded.bytes() {
+                        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                            out.push(b as char)
+                        } else {
+                            use std::fmt::Write;
+                            let _ = write!(out, "%{b:02X}");
+                        }
+                    }
+                } else {
+                    out.push_str(&expanded)
+                }
+                t = rest;
+            }
+            out.push_str(t);
+            Ok(out)
+        };
         // Keep authored separators and escapes. Replacements in one query
         // field must not inject another field or turn data into a fragment.
         if draft.url.contains('#') {
             return Err("Remove URL fragments before sending".into());
         }
         if let Some((base, query)) = draft.url.split_once('?') {
-            let mut url = expand(base)?;
+            let mut url = expand_url(base)?;
             let mut separator = '?';
             for field in query.split('&') {
                 url.push(separator);
@@ -275,20 +347,21 @@ impl Operation {
                     .split_once('=')
                     .map_or((field, None), |(k, v)| (k, Some(v)));
                 url.push_str(
-                    &expand(key)?
+                    &expand_url(key)?
                         .replace('&', "%26")
                         .replace('=', "%3D")
                         .replace('#', "%23"),
                 );
                 if let Some(v) = value {
                     url.push('=');
-                    url.push_str(&expand(v)?.replace('&', "%26").replace('#', "%23"));
+                    url.push_str(&expand_url(v)?.replace('&', "%26").replace('#', "%23"));
                 }
             }
             draft.url = url;
         } else {
-            draft.url = expand(&draft.url)?;
+            draft.url = expand_url(&draft.url)?;
         }
+        let mut expand = |t: &str| r.expand(t, &mut vec![]);
         for h in draft.headers.iter_mut().filter(|h| !h.disabled) {
             h.key = expand(&h.key)?;
             h.value = expand(&h.value)?;

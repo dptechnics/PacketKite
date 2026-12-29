@@ -69,6 +69,17 @@ fn mixed_round_trip_and_export() {
     assert!(!raw.contains("__packetkite_virtual_ws"));
     let export = tempfile::tempdir().unwrap();
     doc.export_postman(&Edits::new(), export.path()).unwrap();
+    if std::env::var_os("KITE_CHECK_EXPORTS").is_some() {
+        assert!(
+            std::process::Command::new("python")
+                .args(["-B", "offline/check_postman.py"])
+                .arg(export.path().join("collection.json"))
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let file = export.path().join("collection.json");
     assert_eq!(Document::open(&file).unwrap().entries.len(), 1);
     assert!(!fs::read_to_string(file).unwrap().contains("websockets"));
@@ -427,4 +438,44 @@ async fn rejected_namespace_does_not_trigger() {
             .starts_with("Paused")
     );
     assert!(s.read_u8().await.is_err());
+}
+
+#[tokio::test]
+async fn retry_budget_and_disabled_reconnect() {
+    for (enabled, retries) in [(false, 0), (true, 2)] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_ch, session) = ws::channel(|_| {});
+        let cfg = Config {
+            attempts: 2,
+            interval_ms: 100,
+            reconnect: enabled,
+            ..Default::default()
+        };
+        let task = tokio::spawn(session.run(plan(&listener), cfg));
+        timeout(Duration::from_secs(5), async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            upgrade(&mut stream).await;
+            send(&mut stream, 137, b"ready").await;
+            assert_eq!(receive(&mut stream, 10).await, b"ready");
+            let start = tokio::time::Instant::now();
+            drop(stream);
+            for _ in 0..retries {
+                let (mut retry, _) = listener.accept().await.unwrap();
+                head(&mut retry).await;
+                retry
+                    .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
+            assert!(task.await.unwrap().starts_with("Failed"));
+            assert!(start.elapsed() >= Duration::from_millis(100 * retries));
+            assert!(
+                timeout(Duration::from_millis(150), listener.accept())
+                    .await
+                    .is_err()
+            );
+        })
+        .await
+        .unwrap()
+    }
 }

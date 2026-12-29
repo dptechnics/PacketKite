@@ -71,6 +71,16 @@ fn extension_ownership_and_variants() {
         }
         let export = tempfile::tempdir().unwrap();
         doc.export_postman(&Edits::new(), export.path()).unwrap();
+        if std::env::var_os("KITE_CHECK_EXPORTS").is_some() {
+            assert!(
+                std::process::Command::new("python")
+                    .args(["-B", "offline/check_postman.py"])
+                    .arg(export.path().join("collection.json"))
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
         let postman = Document::open(&export.path().join("collection.json")).unwrap();
         assert!(!postman.is_openapi());
         assert_eq!(
@@ -159,4 +169,43 @@ fn end_marker_cycles_remote_and_invalid_extensions() {
         fs::write(&path, format!("{CLEAN}{bad}")).unwrap();
         assert!(Document::open(&path).is_err())
     }
+}
+
+#[tokio::test]
+async fn prompted_values_are_data_not_separators() {
+    use packetkite::access::{Answers, Operation};
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let v = json!({"openapi":"3.1.1","info":{"title":"Path","version":"1"},"servers":[{"url":format!("http://{}",l.local_addr().unwrap())}],"paths":{"/items/{id}":{"get":{"parameters":[{"in":"path","name":"id","required":true},{"in":"query","name":"tag","required":true}]}}},"x-packetkite":{"version":1,"variables":{"id":{"askOnUse":true},"token":{"askOnUse":true},"tag":"a+b&x=y"}}});
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("contract.json");
+    fs::write(&path, v.to_string()).unwrap();
+    let doc = Document::open(&path).unwrap();
+    let mut op = Operation::prepare(&doc.entries[0].draft, &doc.profile, &[0]).unwrap();
+    let auth = r#"{"session":["{{token}}"]}"#;
+    op.namespace_auth(auth, None).unwrap();
+    assert!(op.required.contains("token") && op.required.contains("id"));
+    let answers = Answers::from([
+        ("id".into(), "A/B?x=%".into()),
+        ("token".into(), "quoted\"value".into()),
+    ]);
+    let actual: serde_json::Value =
+        serde_json::from_str(&op.namespace_auth(auth, Some(&answers)).unwrap()).unwrap();
+    assert_eq!(actual["session"][0], "quoted\"value");
+    let send = tokio::spawn(packetkite::transport::send(
+        op.finish(&answers, None).unwrap(),
+    ));
+    let (mut client, _) = l.accept().await.unwrap();
+    let mut b = [0; 1024];
+    let n = client.read(&mut b).await.unwrap();
+    assert!(
+        b[..n].starts_with(b"GET /items/A%2FB%3Fx%3D%25?tag=a%2Bb%26x%3Dy HTTP/1.1"),
+        "{}",
+        String::from_utf8_lossy(&b[..n])
+    );
+    client
+        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        .await
+        .unwrap();
+    send.await.unwrap().unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), v.to_string());
 }

@@ -15,6 +15,9 @@ pub struct Header {
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct Draft {
+    /// URL variables generated from individual OpenAPI parameter values.
+    #[serde(skip)]
+    pub encoded_params: std::sync::Arc<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<Box<crate::ws::Config>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -41,6 +44,7 @@ pub struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            encoded_params: Default::default(),
             socket: None,
             body: None,
             auth: None,

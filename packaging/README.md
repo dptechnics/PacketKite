@@ -45,3 +45,12 @@ key. Coordinate the switch with an overlap period and a documented
 manual recovery path for clients that miss the transition. Verify live
 metadata, native installation, uninstallation and signing separately
 before any public release.
+
+After building, run `python -B packaging/verify.py target/dist HEAD`.
+For a previous build replace HEAD with the matching commit. This checks
+the artifact set and hashes, ZIP integrity, tracked source inventory,
+license and lockfile, required Windows portable files and MSI tables.
+It does not install the application. For an offline source rebuild,
+extract the source ZIP into a fresh directory, enter its top-level
+folder and run `cargo build --offline --release --locked` with the
+toolchain and dependency cache described in the main README.

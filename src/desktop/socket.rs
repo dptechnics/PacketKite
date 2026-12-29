@@ -146,7 +146,7 @@ impl PanelState {
  if c.protocol=="socket.io"{
  line(ui,"Engine.IO path",&mut c.path);line(ui,"Namespace",&mut c.namespace);
  line(ui,"Auth JSON",&mut c.namespace_auth);
- ui.weak("Direct WebSocket only. Auth JSON is stored in this file. Avoid literal secrets.");
+ ui.weak("Direct WebSocket only. Use {{token}} in JSON strings and enable Ask on use. Literal values are saved.");
  }
  });
         if c.protocol == "custom" {

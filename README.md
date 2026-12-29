@@ -387,3 +387,9 @@ settings offers clean export to a new file and Postman export to an
 empty directory. An unchanged operation does not insert an extension.
 Bindings use method, path and operationId. Review diagnostics in settings
 after an external change. Relative servers use a base_url variable.
+
+For the independent Postman checks, put the supplied offline package
+in offline/ and set KITE_CHECK_EXPORTS=1 for
+`cargo test --locked --test contracts --test websocket -- --nocapture`.
+The checker reads temporary files produced by the real save and export
+paths. It is optional and is never part of the application.

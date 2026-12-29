@@ -199,6 +199,11 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
             .get("body")
             .filter(|b| !b.null())
             .map(|b| std::sync::Arc::new(crate::body::Body::source(b.raw))),
+        encoded_params: std::sync::Arc::new(
+            req.get("x-packetkite-encode")
+                .map(|v| v.items.iter().filter_map(Node::text).collect())
+                .unwrap_or_default(),
+        ),
         tls: profile::read_tls(req),
         ..Default::default()
     };

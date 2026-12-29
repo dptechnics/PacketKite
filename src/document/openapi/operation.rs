@@ -135,6 +135,7 @@ impl Resolver {
         let mut parameter_budget = 1usize << 20;
         let mut cookies = vec![];
         let mut query = vec![];
+        let mut encoded_params = std::collections::BTreeSet::new();
         let mut docs = vec![
             op["description"].as_str().unwrap_or("").to_owned(),
             format!("Tags {}", op["tags"]),
@@ -200,6 +201,14 @@ impl Resolver {
                 p["description"].as_str().unwrap_or("")
             ));
             for value in values {
+                if matches!(location.as_str(), "path" | "query")
+                    && let Some(var) = value.strip_prefix("{{").and_then(|v| v.strip_suffix("}}"))
+                {
+                    if var == "base_url" {
+                        return Err("Use a distinct parameter name from base_url".into());
+                    }
+                    encoded_params.insert(var.to_owned());
+                }
                 match location.as_str() {
                     "path" => {
                         let token = format!("{{{name}}}");
@@ -342,6 +351,9 @@ impl Resolver {
         }
         if op.get("callbacks").is_some() {
             docs.push("Callbacks are not executed.".into())
+        }
+        if !encoded_params.is_empty() {
+            request["x-packetkite-encode"] = json!(encoded_params)
         }
         request["header"] = headers.into();
         request["description"] = docs.join("\n").into();

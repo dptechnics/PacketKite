@@ -1,5 +1,22 @@
 # PacketKite handoff
 
+## Windows development build
+
+[Desktop review and compatibility](measurements/DESKTOP_VALIDATION.md).
+Windows Rust 1.100.1 passed formatting, locked all-target Clippy with
+warnings denied, 160 software tests, 159 Glow tests, seven opt-in cases
+skipped per backend, and the locked software release build. Independent
+Postman checker passed five generated files. New tests include finite
+and disabled retries, percent escaping of prompted parameters and safe
+JSON substitution in Socket.IO namespace auth. All prompts are resolved
+on a dispatch copy.
+
+The first private build at 5fd6201 assembled an MSI, portable ZIP and
+tracked source ZIP. Verified checksums, source rebuild using cached
+dependencies, installer tables and portable socket smoke. The inventory
+covers 259 crates with 11 requiring manual notice review. No installation,
+live update traffic, publication or merge. Packaging remains provisional.
+
 ## Distribution engineering and cross-feature review
 
 Added one process-level signed release check with an isolated TLS client,
