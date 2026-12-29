@@ -52,6 +52,8 @@ pub struct Message {
     pub values: layout::Values,
     pub event: String,
     pub ack: bool,
+    #[serde(skip)]
+    pub reply_id: Option<u64>,
     pub attachment: String,
     #[serde(flatten)]
     pub extra: std::collections::BTreeMap<String, Value>,
@@ -67,6 +69,7 @@ impl Default for Message {
             values: Default::default(),
             event: "message".into(),
             ack: false,
+            reply_id: None,
             attachment: String::new(),
             extra: Default::default(),
         }
@@ -154,6 +157,13 @@ impl Config {
 }
 impl Message {
     pub fn payload(&self, c: &Config) -> Result<(u8, Vec<u8>), String> {
+        if c.protocol == "raw"
+            && (matches!(self.kind.as_str(), "text" | "json") && self.data.len() > LIMIT
+                || self.kind == "hex"
+                    && self.data.bytes().filter(u8::is_ascii_hexdigit).count() > LIMIT * 2)
+        {
+            return Err("Message exceeds 4 MiB".into());
+        }
         let pair = if c.protocol == "custom" {
             (2, layout::encode(&c.layout, &self.values)?)
         } else {

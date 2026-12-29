@@ -6,21 +6,27 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Semaphore;
 static HISTORY: Semaphore = Semaphore::const_new(16 * 1024 * 1024);
 struct Row {
+    id: u64,
+    session: u64,
     event: Event,
     time: String,
     _permit: tokio::sync::SemaphorePermit<'static>,
 }
 #[derive(Default)]
 struct History {
-    rows: VecDeque<Row>,
+    rows: VecDeque<Arc<Row>>,
     used: usize,
     evicted: usize,
     open: bool,
+    session: u64,
 }
 impl History {
     fn push(&mut self, event: Event) {
         if event.code == 0 {
-            self.open = event.label.starts_with("Open")
+            self.open = event.label.starts_with("Open");
+            if self.open {
+                self.session = unique()
+            }
         }
         let n = event.bytes.len().max(1);
         while self.rows.len() >= 1000 || self.used + n > ws::LIMIT {
@@ -36,11 +42,13 @@ impl History {
             return;
         };
         self.used += n;
-        self.rows.push_back(Row {
+        self.rows.push_back(Arc::new(Row {
+            id: unique(),
+            session: self.session,
             event,
             time: time::OffsetDateTime::now_utc().time().to_string(),
             _permit: permit,
-        })
+        }))
     }
 }
 #[derive(Default)]
@@ -198,7 +206,8 @@ impl PanelState {
             if c.protocol == "socket.io" {
                 line(ui, "Event", &mut m.event);
                 ui.checkbox(&mut m.ack, "Request acknowledgement");
-                line(ui, "Attachment (hex)", &mut m.attachment);
+                ui.label("Attachments · one hex payload per line");
+                ui.text_edit_multiline(&mut m.attachment);
                 ui.label("Arguments as a JSON array");
             } else {
                 ui.horizontal_wrapped(|ui| {
@@ -313,17 +322,27 @@ impl PanelState {
                 ui.selectable_value(&mut self.inspect, i, *n);
             }
         });
+        let current = h.session;
+        let ready = h.open;
+        let rows = h.rows.iter().cloned().collect::<Vec<_>>();
+        drop(h);
         line(ui, "Filter", &mut self.filter);
         ScrollArea::vertical()
             .id_salt("messages")
             .stick_to_bottom(c.scroll)
             .show(ui, |ui| {
-                for (i, row) in h.rows.iter().enumerate() {
+                for row in &rows {
+                    let i = row.id;
                     let e = &row.event;
                     if e.control && !c.controls {
                         continue;
                     }
-                    let b = &e.bytes[..e.bytes.len().min(4096)];
+                    let pages = e.bytes.len().div_ceil(4096);
+                    let page_id = ui.scope_id().with(("message-page", i));
+                    let mut page = ui
+                        .data(|d| d.get_temp::<usize>(page_id).unwrap_or_default())
+                        .min(pages.saturating_sub(1));
+                    let b = &e.bytes[page * 4096..e.bytes.len().min((page + 1) * 4096)];
                     let mut text = match self.inspect {
                         1 => ws::hex(b),
                         2 => serde_json::from_slice::<serde_json::Value>(b)
@@ -350,6 +369,25 @@ impl PanelState {
                             ui.strong(&e.label);
                             if e.code != 0 {
                                 ui.label(format!("{} B", e.bytes.len()));
+                                if let Some(id) = e
+                                    .label
+                                    .strip_prefix("Event ")
+                                    .and_then(|v| v.parse::<u64>().ok())
+                                    && ready
+                                    && row.session == current
+                                    && let Some(ch) = self.channel.as_ref()
+                                    && ui.button("ACK []").clicked()
+                                    && ch
+                                        .send
+                                        .try_send(Message {
+                                            reply_id: Some(id),
+                                            data: "[]".into(),
+                                            ..Default::default()
+                                        })
+                                        .is_err()
+                                {
+                                    self.error = "Busy or disconnected".into()
+                                }
                                 if ui.small_button("Copy preview").clicked() {
                                     ui.ctx().copy_text(text.clone())
                                 }
@@ -371,7 +409,19 @@ impl PanelState {
                             ui.monospace(text);
                         }
                         if b.len() < e.bytes.len() {
-                            ui.weak("First 4 KiB shown");
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(page > 0, Button::new("Previous")).clicked() {
+                                    page -= 1
+                                }
+                                ui.label(format!("Page {} of {pages}", page + 1));
+                                if ui
+                                    .add_enabled(page + 1 < pages, Button::new("Next"))
+                                    .clicked()
+                                {
+                                    page += 1
+                                }
+                                ui.data_mut(|d| d.insert_temp(page_id, page))
+                            });
                         }
                     });
                 }

@@ -48,6 +48,7 @@ struct Protocol {
     deadline: Instant,
     next: u64,
     acks: BTreeSet<u64>,
+    replies: BTreeSet<u64>,
     attachments: usize,
     total: usize,
 }
@@ -60,26 +61,50 @@ impl Protocol {
             deadline: Instant::now() + Duration::from_secs(15),
             next: 0,
             acks: Default::default(),
+            replies: Default::default(),
             attachments: 0,
             total: 0,
         }
     }
-    fn event(&mut self, c: &Config, m: &Message) -> Result<(String, Option<Vec<u8>>)> {
-        let mut args: Vec<Value> =
-            serde_json::from_str(&m.data).map_err(|_| "Enter event arguments as a JSON array")?;
-        if m.event.is_empty() {
-            return Err("Event name required".into());
+    fn event(&mut self, c: &Config, m: &Message) -> Result<(String, Vec<Vec<u8>>)> {
+        if m.data.len() > LIMIT {
+            return Err("Event exceeds 4 MiB".into());
         }
-        args.insert(0, m.event.clone().into());
-        let mut attachment = None;
-        let head = if !m.attachment.is_empty() {
-            attachment = Some(crate::body::data::hex(&m.attachment)?);
-            args.push(json!({"_placeholder":true,"num":0}));
-            "451-"
-        } else {
-            "42"
+        let mut args: Vec<&serde_json::value::RawValue> =
+            serde_json::from_str(&m.data).map_err(|_| "Enter event arguments as a JSON array")?;
+        let mut parts = vec![];
+        if m.reply_id.is_none() {
+            if m.event.is_empty() {
+                return Err("Event name required".into());
+            }
+            parts.push(Value::String(m.event.clone()).to_string())
+        }
+        parts.extend(args.drain(..).map(|v| v.get().to_owned()));
+        let mut files = vec![];
+        let mut total = m.data.len();
+        for line in m.attachment.lines().filter(|l| !l.trim().is_empty()) {
+            if files.len() == 16
+                || line.bytes().filter(u8::is_ascii_hexdigit).count() > (LIMIT - total) * 2
+            {
+                return Err("Too many attachments or event too large".into());
+            }
+            let file = crate::body::data::hex(line)?;
+            total += file.len();
+            parts.push(json!({"_placeholder":true,"num":files.len()}).to_string());
+            files.push(file);
+        }
+        let prefix = match (m.reply_id.is_some(), files.is_empty()) {
+            (false, true) => "42".into(),
+            (true, true) => "43".into(),
+            (false, false) => format!("45{}-", files.len()),
+            (true, false) => format!("46{}-", files.len()),
         };
-        let id = if m.ack {
+        let id = if let Some(id) = m.reply_id {
+            if !self.replies.remove(&id) {
+                return Err("Acknowledgement is no longer pending".into());
+            }
+            id.to_string()
+        } else if m.ack {
             if self.acks.len() >= 256 {
                 return Err("Too many pending acknowledgements".into());
             }
@@ -89,11 +114,11 @@ impl Protocol {
         } else {
             String::new()
         };
-        let packet = format!("{head}{}{id}{}", c.prefix(), Value::Array(args));
-        if packet.len() + attachment.as_ref().map_or(0, Vec::len) > LIMIT {
+        let packet = format!("{prefix}{}{id}[{}]", c.prefix(), parts.join(","));
+        if packet.len() + files.iter().map(Vec::len).sum::<usize>() > LIMIT {
             return Err("Event too large".into());
         }
-        Ok((packet, attachment))
+        Ok((packet, files))
     }
     fn receive(&mut self, c: &Config, op: u8, b: &[u8]) -> Result<String> {
         if op == 2 {
@@ -148,6 +173,13 @@ impl Protocol {
                     && serde_json::from_str::<Vec<Value>>(json)
                         .is_ok_and(|a| a.first().is_some_and(Value::is_string)) =>
             {
+                if !id.is_empty() {
+                    let n = id.parse().map_err(|_| "Invalid event ID")?;
+                    if self.replies.len() >= 256 {
+                        self.replies.pop_first();
+                    }
+                    self.replies.insert(n);
+                }
                 Ok(format!("Event {id}"))
             }
             b'3' | b'6'
@@ -243,15 +275,27 @@ impl Session {
             })
         };
         if c.protocol == "socket.io" {
-            let (text, file) = state.event(c, m)?;
+            let (text, files) = match state.event(c, m) {
+                Ok(event) => event,
+                Err(e) => {
+                    log(&e, 255, vec![], false);
+                    return Ok(());
+                }
+            };
             write(w, 1, text.as_bytes()).await?;
             log("Sent event", 1, text.into_bytes(), false);
-            if let Some(b) = file {
+            for b in files {
                 write(w, 2, &b).await?;
                 log("Sent attachment", 2, b, false)
             }
         } else {
-            let (op, b) = m.payload(c)?;
+            let (op, b) = match m.payload(c) {
+                Ok(packet) => packet,
+                Err(e) => {
+                    log(&e, 255, vec![], false);
+                    return Ok(());
+                }
+            };
             write(w, op, &b).await?;
             log("Sent", op, b, false)
         }

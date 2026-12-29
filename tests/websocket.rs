@@ -241,6 +241,18 @@ async fn socket_io_controls_ack_and_attachment() {
         );
         assert_eq!(receive(&mut s, 2).await, [0, 255]);
         send(&mut s, 129, b"43/chat,1[]").await;
+        send(&mut s, 129, br#"42/chat,8["question"]"#).await;
+        send(&mut s, 129, b"2").await;
+        assert_eq!(receive(&mut s, 1).await, b"3");
+        tx.send
+            .send(Message {
+                reply_id: Some(8),
+                data: "[]".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(receive(&mut s, 1).await, b"43/chat,8[]");
         send(&mut s, 129, b"2").await;
         assert_eq!(receive(&mut s, 1).await, b"3");
         tx.disconnect();
