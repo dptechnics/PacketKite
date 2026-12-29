@@ -87,8 +87,16 @@ impl Collection {
         if e.scripts && !skip_scripts {
             return Err("Confirm sending without scripts first".into());
         }
+        let d = &self.edits[&id];
+        let handshake;
+        let head = if let Some(c) = &d.socket {
+            handshake = c.handshake(d)?;
+            &handshake
+        } else {
+            d
+        };
         Pending::capture(
-            &self.edits[&id],
+            head,
             self.edits.profile.as_deref().unwrap_or(&self.doc.profile),
             &e.folder,
         )

@@ -689,7 +689,13 @@ impl Desktop {
                 self.bind(&ctx, s);
                 s.load(&p, &ctx);
                 if let Some(folder) = folder {
-                    self.organize.start(p, a, folder)
+                    self.organize.start(p, a, folder);
+                    if name == "\0ws"
+                        && let Some(edit) = self.organize.edit.as_mut()
+                    {
+                        edit.ws = true;
+                        edit.name = "New WebSocket".into()
+                    }
                 } else {
                     self.organize.rename(p, a, name)
                 }
@@ -960,7 +966,8 @@ fn menu_items(
     folder: bool,
 ) {
     for (title, kind) in [
-        ("New Request", Some(false)),
+        ("New HTTP Request", Some(false)),
+        ("New WebSocket Request", Some(false)),
         ("New Folder", Some(true)),
         ("Rename    F2", None),
     ] {
@@ -970,7 +977,11 @@ fn menu_items(
                 path.to_owned(),
                 addr.to_vec(),
                 kind,
-                name.into(),
+                if title == "New WebSocket Request" {
+                    "\0ws".into()
+                } else {
+                    name.into()
+                },
             ));
         }
     }

@@ -1,5 +1,32 @@
 # PacketKite handoff
 
+## M3 implementation and review
+
+M2f reviewed against §2.20 and the recorded trials. Retain the visible
+256-entry stop, conservative omissions, completed-only export and isolated
+Windows chooser. These bounds and late-dialog behavior remain relevant.
+Earlier platform and M2 limitations still apply.
+
+Windows x64, offline. Formatting, Clippy with warnings denied, locked
+tests (149 passed, seven opt-in) and locked release build passed. Two
+additional socket integration cases and a history pressure test passed
+separately. Includes two failed retries then recovery, auth pause, 10,000
+messages with concurrent HTTP, oversized rejection, control interleaving,
+WSS after HTTPS cookie login, isolation, direct Socket.IO protocol peer,
+mixed moves and exact binary bytes. The source-size test now uses real
+disk bytes for its 32 MiB boundary. Loopback smoke returned 200/79,
+404/82, 200/104857600 and expected delay timeout. Release GUI opened a
+disposable mixed fixture and showed the 19-byte message disconnected.
+One launch took 185.5 ms to a visible window, private working set 10.285
+MiB with file open before selection, 0 CPU seconds measured over 2 s
+after selection. File unchanged on exit.
+
+Limits pending further work include inline layouts per connection, single
+outgoing Socket.IO attachment, no server ACK reply editor, a 4 KiB
+timeline preview, and edits to triggers taking effect on next Connect.
+No third-party Socket.IO implementation, long-duration soak, full GUI
+interaction matrix, Linux or macOS run. No external traffic or publishing.
+
 ## M2f review checkpoint
 
 Implementation and Rust regressions at `777c8e5` on

@@ -1,5 +1,6 @@
 //! Source-preserving Postman v2.1 adapter. All parsing and writes run off the UI thread.
 mod json;
+mod mixed;
 pub mod profile;
 pub mod structure;
 mod url;
@@ -69,6 +70,7 @@ pub struct Document {
     pub tree: Vec<Item>,
     pub entries: Vec<Entry>,
     pub profile: profile::Profile,
+    original: Option<String>,
     source: String,
 }
 /// Only requests touched by the editor need a separate working copy.
@@ -289,6 +291,29 @@ fn walk(
         if let Some(req) = child.get("request") {
             tree.push(Item::Request(entries.len()));
             let mut value = entry(name, req, policy.inherit(child));
+            if mixed::socket(child) {
+                let mut obj: serde_json::Value =
+                    serde_json::from_str(req.raw).map_err(|e| e.to_string())?;
+                obj["method"] = "WS".into();
+                if obj.get("headers").is_none() {
+                    obj["headers"] = serde_json::json!([])
+                }
+                let mut d: Draft = serde_json::from_value(obj)
+                    .map_err(|e| format!("Invalid WebSocket definition: {e}"))?;
+                d.socket = Some(Box::new(
+                    serde_json::from_str(req.raw)
+                        .map_err(|e| format!("Unsupported socket options: {e}"))?,
+                ));
+                d.method = if d.url.starts_with("wss:") {
+                    "WSS"
+                } else {
+                    "WS"
+                }
+                .into();
+                value.draft = d;
+                value.blocked = None;
+                value.inconsistent = false;
+            }
             value.folder = at.clone();
             value.id = child.string("id");
             use aws_lc_rs::digest::{SHA256, digest};
@@ -325,6 +350,16 @@ impl Document {
         Self::parse(path, read(path)?)
     }
     fn parse(path: &Path, source: String) -> Result<Self, String> {
+        let (source, original) = if source.contains("websockets")
+            || source.contains("\\u")
+            || source.contains("__packetkite_virtual_ws")
+        {
+            let projected = mixed::open(source.clone())?;
+            let original = (projected != source).then_some(source);
+            (projected, original)
+        } else {
+            (source, None)
+        };
         let root = Node::parse(&source)?;
         let info = root
             .get("info")
@@ -356,9 +391,27 @@ impl Document {
             profile,
             entries,
             source,
+            original,
         })
     }
 
+    fn disk(&self) -> &str {
+        self.original.as_deref().unwrap_or(&self.source)
+    }
+    fn projected(path: &Path, text: String) -> Result<Self, String> {
+        let text = if text.contains("__packetkite_virtual_ws")
+            || text.contains("websockets")
+            || text.contains("\\u")
+        {
+            mixed::save(text)?
+        } else {
+            text
+        };
+        if text.len() > MAX_SOURCE as usize {
+            return Err("Collection exceeds 32 MiB".into());
+        }
+        Self::parse(path, text)
+    }
     fn patched(&self, edits: &Edits) -> Result<Option<Self>, String> {
         let mut patches = vec![];
         if let Some(p) = &edits.profile {
@@ -366,6 +419,16 @@ impl Document {
         }
         for (&id, draft) in edits.iter() {
             let e = self.entries.get(id).ok_or("Invalid request index")?;
+            if draft.socket.is_some() || e.draft.socket.is_some() {
+                if draft != &e.draft {
+                    let raw = &self.source[e.request.clone()];
+                    patches.push((
+                        e.request.clone(),
+                        crate::ws::definition(draft, Some(raw))?.to_string(),
+                    ))
+                }
+                continue;
+            }
             if draft.body != e.draft.body
                 || draft.tls != e.draft.tls
                 || draft.auth != e.draft.auth
@@ -513,10 +576,10 @@ impl Document {
             pos = span.end;
         }
         output.push_str(&self.source[pos..]);
-        if output.len() as u64 > MAX_SOURCE {
+        if self.original.is_none() && output.len() as u64 > MAX_SOURCE {
             return Err("Collection exceeds 32 MiB".into());
         }
-        Self::parse(&self.path, output).map(Some)
+        Self::projected(&self.path, output).map(Some)
     }
 
     /// Extract only embedded bodies. Ordinary entries retain their original bytes.
@@ -563,6 +626,21 @@ impl Document {
             last = e.request.start + span.end;
         }
         output.push_str(&doc.source[last..]);
+        if doc.entries.iter().any(|e| e.draft.socket.is_some()) {
+            output = mixed::export(output)?;
+            let names = doc
+                .entries
+                .iter()
+                .filter(|e| e.draft.socket.is_some())
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>();
+            stage(
+                "excluded-websockets.json".into(),
+                serde_json::to_string(&names)
+                    .map_err(|e| e.to_string())?
+                    .as_bytes(),
+            )?;
+        }
         stage("collection.json".into(), output.as_bytes())?;
         for (f, path) in staged {
             f.persist_noclobber(path).map_err(|e| e.to_string())?;
@@ -586,7 +664,7 @@ impl Document {
             return Ok(None);
         }
         let check = || -> Result<_, String> {
-            if read(&self.path)? != self.source {
+            if read(&self.path)? != self.disk() {
                 return Err("File changed on disk. Original protected".into());
             }
             let permissions = fs::metadata(&self.path)
@@ -607,7 +685,7 @@ impl Document {
         };
         let mut temp = tempfile::NamedTempFile::new_in(self.path.parent().ok_or("Missing parent")?)
             .map_err(|e| e.to_string())?;
-        write(&mut temp, next.source.as_bytes())
+        write(&mut temp, next.disk().as_bytes())
             .and_then(|_| temp.flush())
             .and_then(|_| temp.as_file().set_permissions(perms))
             .and_then(|_| temp.as_file().sync_all())
@@ -647,14 +725,14 @@ mod persistence_limits {
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         }
         let saved = doc.save(&edits).unwrap().unwrap();
-        let base = saved.source.len();
+        let base = saved.disk().len();
         for size in [
             MAX_SOURCE as usize - 1,
             MAX_SOURCE as usize,
             MAX_SOURCE as usize + 1,
             50 << 20,
         ] {
-            let mut text = saved.source.clone();
+            let mut text = saved.disk().to_owned();
             text.push_str(&" ".repeat(size - base));
             std::fs::write(&path, &text).unwrap();
             assert_eq!(Document::open(&path).is_ok(), size <= MAX_SOURCE as usize);

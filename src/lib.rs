@@ -7,3 +7,4 @@ pub mod document;
 pub mod request;
 pub mod tls;
 pub mod transport;
+pub mod ws;

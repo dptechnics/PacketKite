@@ -3,6 +3,7 @@
 pub mod capture;
 #[path = "hops.rs"]
 mod hops;
+mod upgrade;
 use crate::request::Plan;
 use http_body_util::BodyExt;
 use hyper::{Response, body::Incoming, client::conn};
@@ -21,6 +22,7 @@ use tokio::{
     time::timeout,
 };
 use tokio_rustls::TlsConnector;
+pub(crate) use upgrade::upgrade;
 
 #[cfg(test)]
 tokio::task_local! {pub(crate) static FULL_AFTER:usize;}
@@ -645,11 +647,14 @@ async fn connect(
         }
         let local = ctx.clone();
         let observed = record.clone();
-        let config = tokio::task::spawn_blocking(move || {
+        let mut config = tokio::task::spawn_blocking(move || {
             crate::tls::configure(&local, material, roots, observed)
         })
         .await
         .map_err(|_| "TLS configuration worker failed")??;
+        if plan.headers().contains_key("sec-websocket-key") {
+            config.alpn_protocols = vec![b"http/1.1".to_vec()]
+        }
         let socket = dial().await?;
         if let Ok(mut e) = record.lock() {
             e.remote = socket
@@ -759,7 +764,7 @@ async fn issue<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     } else {
         origin_form(&mut request);
         let (mut tx, conn) = conn::http1::handshake(io).await?;
-        let task = Task(tokio::spawn(conn));
+        let task = Task(tokio::spawn(conn.with_upgrades()));
         let res = tx.send_request(request).await?;
         let reuse = pool
             .zip(tls.clone())

@@ -19,6 +19,7 @@ pub(super) struct Edit {
     pub at: Address,
     pub name: String,
     pub folder: Option<bool>,
+    pub ws: bool,
     focus: bool,
 }
 pub(super) enum Dialog {
@@ -43,6 +44,7 @@ impl Organizer {
             at,
             name,
             folder: None,
+            ws: false,
             focus: true,
         });
     }
@@ -84,7 +86,17 @@ impl Organizer {
             let e = self.edit.take()?;
             if !e.name.trim().is_empty() {
                 return Some(match e.folder {
-                    Some(folder) => Change::Insert(e.at, e.name, (!folder).then(Draft::default)),
+                    Some(folder) => Change::Insert(
+                        e.at,
+                        e.name,
+                        (!folder).then(|| {
+                            if e.ws {
+                                packetkite::ws::draft()
+                            } else {
+                                Draft::default()
+                            }
+                        }),
+                    ),
                     None => Change::Rename(e.at, e.name),
                 });
             }

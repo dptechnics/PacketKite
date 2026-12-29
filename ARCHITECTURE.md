@@ -696,3 +696,22 @@ The thin binary creates a single native eframe window and a two-worker Tokio run
 The M1 adapter uses exact byte comparison instead of a hash and checks before staging and immediately before replacement. The 32 MiB source cap is an interim protection. The temporary JSON index and staged text can still exceed that amount. No portable atomic compare-and-swap is available across independent editors, so a last-moment change between recheck and replacement remains possible. Symlink targets are refused. There is no file watcher or conflict resolution dialog yet.
 
 Release data, measurement boundaries and screenshots are in [measurements](measurements/README.md). The renderer remains provisional pending cross-platform measurements.
+
+## WebSocket review
+
+The document worker projects version 1 connection rows into the shared
+tree. It strips those private rows before writing and compares disk
+revisions against the original physical bytes. Authentication scopes
+use the combined child order. Only an explicit Connect takes an HTTP
+upgrade snapshot. It uses the existing vault, collection cookie jar,
+HTTP/1.1 driver, origin approval and TLS policy. Upgrade disables pool
+reuse and redirects. Hyper transfers the connection to the per-tab
+session after a validated 101. AWS-LC supplies random masks and the
+RFC 6455 handshake digest. No extra library or script runtime is used.
+
+A single read future survives intervening outbound commands. Each tab
+has one retry loop, bounded command capacity and a stop channel. A
+dropped sender also signals close. The timeline retains up to 1000
+events and 4 MiB of payload per tab with 16 MiB shared payload permits.
+Metadata and in-flight frames cost additional memory. Protocol events
+and application payloads never enter the HTTP Logbook or saved session.

@@ -384,6 +384,7 @@ impl Tab {
         let download = std::mem::take(&mut self.tls_controls.download);
         let ui = ctx.clone();
         let recording = self.recording.take();
+        let socket = self.socket.pending.take();
         self.active = Some(Job::spawn(ctx, async move {
             let mut op = tokio::task::spawn_blocking(move || op.prepare())
                 .await
@@ -480,6 +481,13 @@ impl Tab {
             }
             plan.uploads(uploads, progress);
             plan.bind_tls(origin, files, trace, Some(pool));
+            if let Some((session, cfg)) = socket {
+                // Dropping the tab drops its stop sender. Leave the session alive
+                // only for its bounded close handshake.
+                return Err(tokio::spawn(session.run(plan, cfg))
+                    .await
+                    .unwrap_or_else(|_| "WebSocket worker stopped".into()));
+            }
             let capture = recording.and_then(|ticket| ticket.begin(&plan, &ui));
             let result = transport::send(plan).await;
             if let Some(capture) = capture {

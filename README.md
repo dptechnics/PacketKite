@@ -357,3 +357,16 @@ data and personal information can evade detection. See the
 Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Scripts never execute. Response previews retain up to 512 KiB each within a shared 8 MiB budget. Raw and Hex views use 16 KiB pages.
 
 [Measurements and captures](measurements/README.md) · [Architecture](ARCHITECTURE.md) · [Milestones](PROGRESS.md)
+
+## WebSocket smoke check
+
+On a disposable copy of fixtures/postman/mixed.json select Device events,
+then Read devices. Check the 19-byte preview without connecting. Set a
+loopback echo URL, press Connect and Send message, then inspect Hex and
+disconnect. Save a named message before enabling its independent connect
+and reconnect triggers. Connection changes apply on the next Connect.
+Socket.IO requires direct Engine.IO 4 WebSocket transport. Enter arguments
+as a JSON array. For Custom Binary choose Design record layout and load
+the gateway example or build fields manually. Use a length row immediately
+before its payload. Named messages and namespace auth are file content.
+Keep sensitive literals out of them. The timeline is private to the tab.

@@ -16,6 +16,8 @@ pub struct Header {
 #[derive(Clone, serde::Serialize, serde::Deserialize, Debug)]
 pub struct Draft {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub socket: Option<Box<crate::ws::Config>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<std::sync::Arc<crate::body::Body>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Box<crate::document::profile::Auth>>,
@@ -39,6 +41,7 @@ pub struct Draft {
 impl Default for Draft {
     fn default() -> Self {
         Self {
+            socket: None,
             body: None,
             auth: None,
             tls: None,
@@ -89,6 +92,9 @@ impl Plan {
 impl Draft {
     /// Reject unsupported semantics before scheduling either network or save.
     pub fn plan(&self) -> Result<Plan, String> {
+        if self.socket.is_some() {
+            return Err("Use Connect for WebSockets".into());
+        }
         if self.body.is_some() || self.auth.is_some() || self.tls.is_some() {
             return crate::access::Operation::prepare(self, &Default::default(), &[])?
                 .finish(&Default::default(), None);
@@ -313,7 +319,8 @@ impl PartialEq for Param {
 }
 impl PartialEq for Draft {
     fn eq(&self, b: &Self) -> bool {
-        self.body == b.body
+        self.socket == b.socket
+            && self.body == b.body
             && self.tls == b.tls
             && self.auth == b.auth
             && self.bypass == b.bypass

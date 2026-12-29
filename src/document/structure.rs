@@ -92,6 +92,9 @@ fn named(name: &str, draft: Option<&Draft>) -> Result<String> {
     let Some(d) = draft else {
         return Ok(serde_json::json!({"name":name,"item":[]}).to_string());
     };
+    if d.socket.is_some() {
+        return Ok(mixed::row(name, crate::ws::definition(d, None)?));
+    }
     let headers = d
         .headers
         .iter()
@@ -234,7 +237,7 @@ fn prepare(src: &Snapshot, dst: Option<&Snapshot>, op: &Change) -> Result<Vec<Re
                 let i = insert(&mut other, &to, index, &raw)?;
                 ids.splice(i..i, moved);
                 result.push(Revision {
-                    doc: Document::parse(&target.0.path, other)?,
+                    doc: Document::projected(&target.0.path, other)?,
                     origins: ids,
                 });
                 if *copy {
@@ -247,7 +250,7 @@ fn prepare(src: &Snapshot, dst: Option<&Snapshot>, op: &Change) -> Result<Vec<Re
         }
     }
     result.push(Revision {
-        doc: Document::parse(&src.0.path, text)?,
+        doc: Document::projected(&src.0.path, text)?,
         origins: order,
     });
     Ok(result)
@@ -300,54 +303,54 @@ fn run(
     }
     hook("prepare")?;
     for doc in std::iter::once(src).chain(dst) {
-        verify(&doc.0.path, &doc.0.source)?;
+        verify(&doc.0.path, doc.0.disk())?;
     }
     if dst.is_some() && !matches!(op, Change::Transfer { .. }) {
         return Err("Unexpected second document".into());
     }
     let revisions = prepare(src, dst, op)?;
     for r in &revisions {
-        if r.doc.entries.len() != r.origins.len() || r.doc.source.len() > MAX_SOURCE as usize {
+        if r.doc.entries.len() != r.origins.len() || r.doc.disk().len() > MAX_SOURCE as usize {
             return Err("Invalid resulting collection size or tree".into());
         }
     }
     let next = &revisions[0].doc;
     let old = &dst.unwrap_or(src).0;
     hook("stage destination")?;
-    let first = stage(&next.path, &next.source)?;
+    let first = stage(&next.path, next.disk())?;
     let second = if let Some(r) = revisions.get(1) {
         hook("stage source")?;
-        Some(stage(&r.doc.path, &r.doc.source)?)
+        Some(stage(&r.doc.path, r.doc.disk())?)
     } else {
         None
     };
     hook("replace destination")?;
-    verify(&src.0.path, &src.0.source)?;
-    replace(first, &next.path, &old.source)?;
+    verify(&src.0.path, src.0.disk())?;
+    replace(first, &next.path, old.disk())?;
     if let Some(file) = second {
         let original = &src.0;
         let new_source = &revisions[1].doc;
         let outcome = (|| {
             hook("replace source")?;
-            verify(&next.path, &next.source)?;
-            replace(file, &original.path, &original.source)
+            verify(&next.path, next.disk())?;
+            replace(file, &original.path, original.disk())
         })();
         if let Err(cause) = outcome {
             let rollback = (|| {
-                verify(&original.path, &original.source)?;
-                verify(&next.path, &next.source)?;
-                let backup = stage(&old.path, &old.source)?;
+                verify(&original.path, original.disk())?;
+                verify(&next.path, next.disk())?;
+                let backup = stage(&old.path, old.disk())?;
                 hook("rollback")?;
-                verify(&original.path, &original.source)?;
-                replace(backup, &old.path, &next.source)?;
-                verify(&old.path, &old.source)?;
-                verify(&original.path, &original.source)
+                verify(&original.path, original.disk())?;
+                replace(backup, &old.path, next.disk())?;
+                verify(&old.path, old.disk())?;
+                verify(&original.path, original.disk())
             })();
             if let Err(e) = rollback {
                 let state = |before: &Document, after: &Document| {
-                    if verify(&before.path, &before.source).is_ok() {
+                    if verify(&before.path, before.disk()).is_ok() {
                         "original"
-                    } else if verify(&before.path, &after.source).is_ok() {
+                    } else if verify(&before.path, after.disk()).is_ok() {
                         "updated"
                     } else {
                         "unknown or externally changed"
@@ -380,7 +383,7 @@ pub fn inspect(doc: &Document) -> Option<Disk> {
         return Some(Disk::Missing);
     }
     match read(&doc.path) {
-        Ok(bytes) if bytes == doc.source => None,
+        Ok(bytes) if bytes == doc.disk() => None,
         Ok(bytes) => Some(match Document::parse(&doc.path, bytes) {
             Ok(d) => Disk::Changed(Arc::new(d)),
             Err(e) => Disk::Invalid(e),
@@ -477,20 +480,20 @@ pub fn create(
         }
         text
     };
-    let mut doc = Document::parse(path, text)?;
-    publish(path, &doc.source, prior.as_deref())?;
+    let mut doc = Document::projected(path, text)?;
+    publish(path, doc.disk(), prior.as_deref())?;
     doc.path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
     Ok(doc)
 }
 /// Explicitly replace only the confirmed external revision, or recreate an absent file.
 pub fn recover(src: &Snapshot, disk: &Disk) -> Result<Revision> {
-    let doc = Document::parse(&src.0.path, src.materialize()?)?;
+    let doc = Document::projected(&src.0.path, src.materialize()?)?;
     let prior = match disk {
         Disk::Missing => None,
-        Disk::Changed(other) => Some(other.source.as_str()),
+        Disk::Changed(other) => Some(other.disk()),
         Disk::Invalid(e) => return Err(e.clone()),
     };
-    publish(&doc.path, &doc.source, prior)?;
+    publish(&doc.path, doc.disk(), prior)?;
     Ok(Revision {
         doc,
         origins: src.order(),

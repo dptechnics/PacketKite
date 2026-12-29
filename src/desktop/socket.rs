@@ -1,0 +1,535 @@
+//! Connection settings are shared edits. All activity and composer state belong to this tab.
+use super::*;
+use packetkite::ws::{self, Config, Event, Message, layout};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use tokio::sync::Semaphore;
+static HISTORY: Semaphore = Semaphore::const_new(16 * 1024 * 1024);
+struct Row {
+    event: Event,
+    time: String,
+    _permit: tokio::sync::SemaphorePermit<'static>,
+}
+#[derive(Default)]
+struct History {
+    rows: VecDeque<Row>,
+    used: usize,
+    evicted: usize,
+    open: bool,
+}
+impl History {
+    fn push(&mut self, event: Event) {
+        if event.code == 0 {
+            self.open = event.label.starts_with("Open")
+        }
+        let n = event.bytes.len().max(1);
+        while self.rows.len() >= 1000 || self.used + n > ws::LIMIT {
+            if let Some(row) = self.rows.pop_front() {
+                self.used -= row.event.bytes.len().max(1);
+                self.evicted += 1
+            } else {
+                break;
+            }
+        }
+        let Ok(permit) = HISTORY.try_acquire_many(n as u32) else {
+            self.evicted += 1;
+            return;
+        };
+        self.used += n;
+        self.rows.push_back(Row {
+            event,
+            time: time::OffsetDateTime::now_utc().time().to_string(),
+            _permit: permit,
+        })
+    }
+}
+#[derive(Default)]
+pub(super) struct PanelState {
+    pub channel: Option<ws::Channel>,
+    pub pending: Option<(ws::Session, Config)>,
+    history: Arc<Mutex<History>>,
+    composer: Message,
+    error: String,
+    filter: String,
+    inspect: usize,
+    file: Option<Job<Result<Option<String>, String>>>,
+}
+fn line(ui: &mut Ui, label: &str, v: &mut String) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(TextEdit::singleline(v).desired_width(f32::INFINITY));
+    });
+}
+fn designer(ui: &mut Ui, c: &mut Config) {
+    if ui.button("Load gateway layout").clicked() {
+        c.layout = layout::gateway()
+    }
+    let mut remove = None;
+    let mut up = None;
+    for (i, f) in c.layout.iter_mut().enumerate() {
+        ui.push_id(i, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(TextEdit::singleline(&mut f.name).desired_width(105.));
+                ComboBox::from_id_salt("type")
+                    .selected_text(&f.kind)
+                    .show_ui(ui, |ui| {
+                        for k in [
+                            "u8",
+                            "constant",
+                            "length BE",
+                            "length LE",
+                            "latin1",
+                            "utf8",
+                            "hex",
+                            "json",
+                        ] {
+                            ui.selectable_value(&mut f.kind, k.into(), k);
+                        }
+                    });
+                if i > 0 && ui.button("Up").clicked() {
+                    up = Some(i)
+                }
+                if ui.button("Remove").clicked() {
+                    remove = Some(i)
+                }
+            });
+            if f.kind == "u8" {
+                line(ui, "Labels (1=One,2=Two)", &mut f.labels)
+            }
+            if f.kind == "constant" {
+                line(ui, "Fixed hex", &mut f.constant)
+            }
+        });
+    }
+    if let Some(i) = remove {
+        c.layout.remove(i);
+    }
+    if let Some(i) = up {
+        c.layout.swap(i, i - 1)
+    }
+    if ui.button("Add field").clicked() {
+        c.layout.push(layout::Field {
+            kind: "u8".into(),
+            ..Default::default()
+        })
+    }
+    ui.weak("Length is calculated from the next field. Latin1 rejects lossy characters.");
+}
+impl PanelState {
+    fn compose(&mut self, ui: &mut Ui, c: &mut Config, busy: bool) {
+        ui.horizontal_wrapped(|ui| {
+            for (key, name) in [
+                ("raw", "Raw WebSocket"),
+                ("socket.io", "Socket.IO"),
+                ("custom", "Custom Binary"),
+            ] {
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.selectable_value(&mut c.protocol, key.into(), name);
+                });
+            }
+        });
+        ui.collapsing("Protocol and retry settings",|ui|{
+ line(ui,"Subprotocols",&mut c.subprotocols);
+ ui.checkbox(&mut c.reconnect,"Reconnect after loss");
+ ui.horizontal_wrapped(|ui|{
+ ui.label("Interval");ui.add(DragValue::new(&mut c.interval_ms).range(100..=86400000).suffix(" ms"));
+ ui.label("Attempts (0 unlimited)");ui.add(DragValue::new(&mut c.attempts));
+ });
+ if c.protocol=="socket.io"{
+ line(ui,"Engine.IO path",&mut c.path);line(ui,"Namespace",&mut c.namespace);
+ line(ui,"Auth JSON",&mut c.namespace_auth);
+ ui.weak("Direct WebSocket only. Auth JSON is stored in this file. Avoid literal secrets.");
+ }
+ });
+        if c.protocol == "custom" {
+            ui.collapsing("Design record layout", |ui| designer(ui, c));
+        }
+        let mut remove = None;
+        for (i, m) in c.messages.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(&m.name).clicked() {
+                        self.composer = m.clone()
+                    }
+                    ui.checkbox(&mut m.on_connect, "On connect");
+                    ui.checkbox(&mut m.on_reconnect, "On reconnect");
+                    if ui
+                        .small_button("Replace")
+                        .on_hover_text("Replace with composer")
+                        .clicked()
+                    {
+                        let (a, b) = (m.on_connect, m.on_reconnect);
+                        *m = self.composer.clone();
+                        m.on_connect = a;
+                        m.on_reconnect = b;
+                    }
+                    if ui.small_button("×").clicked() {
+                        remove = Some(i)
+                    }
+                })
+            });
+        }
+        if let Some(i) = remove {
+            c.messages.remove(i);
+        }
+        ui.separator();
+        let m = &mut self.composer;
+        line(ui, "Name", &mut m.name);
+        if c.protocol == "custom" {
+            for f in &c.layout {
+                if f.kind.starts_with("length") || f.kind == "constant" {
+                    continue;
+                }
+                let value = m.values.entry(f.name.clone()).or_default();
+                line(ui, &f.name, value);
+                if f.kind == "u8" {
+                    ui.horizontal_wrapped(|ui| {
+                        for label in f
+                            .labels
+                            .split(',')
+                            .filter_map(|s| s.split_once('=').map(|p| p.1))
+                        {
+                            ui.selectable_value(value, label.into(), label);
+                        }
+                    });
+                }
+            }
+        } else {
+            if c.protocol == "socket.io" {
+                line(ui, "Event", &mut m.event);
+                ui.checkbox(&mut m.ack, "Request acknowledgement");
+                line(ui, "Attachment (hex)", &mut m.attachment);
+                ui.label("Arguments as a JSON array");
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    for k in ["text", "json", "hex", "cbor"] {
+                        ui.selectable_value(&mut m.kind, k.into(), k);
+                    }
+                    if ui
+                        .add_enabled(self.file.is_none(), Button::new("From file…"))
+                        .clicked()
+                    {
+                        self.file = Some(Job::blocking(ui.ctx(), || {
+                            use std::io::Read;
+                            let Some(path) = rfd::FileDialog::new().pick_file() else {
+                                return Ok(None);
+                            };
+                            let mut b = vec![];
+                            std::fs::File::open(path)
+                                .and_then(|f| f.take(ws::LIMIT as u64 + 1).read_to_end(&mut b))
+                                .map_err(|e| e.to_string())?;
+                            if b.len() > ws::LIMIT {
+                                return Err("File exceeds 4 MiB".into());
+                            }
+                            Ok(Some(ws::hex(&b)))
+                        }))
+                    }
+                });
+                if let Some(done) = done(&mut self.file) {
+                    match done {
+                        Ok(Some(v)) => {
+                            m.kind = "hex".into();
+                            m.data = v
+                        }
+                        Ok(None) => {}
+                        Err(e) => self.error = e,
+                    }
+                }
+            }
+            if m.data.len() <= 65536 {
+                ui.add(
+                    TextEdit::multiline(&mut m.data)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(3)
+                        .code_editor(),
+                );
+            } else {
+                ui.label(format!("{} characters · large input", m.data.len()));
+                if ui.button("Clear composer").clicked() {
+                    m.data.clear()
+                }
+            }
+        }
+        if c.protocol != "socket.io" && m.data.len() <= 65536 {
+            match m.payload(c) {
+                Ok((_, b)) => {
+                    ui.monospace(format!(
+                        "{} bytes   {}",
+                        b.len(),
+                        ws::hex(&b[..b.len().min(128)])
+                    ));
+                    if c.protocol == "custom"
+                        && let Ok(fields) = layout::decode(&c.layout, &b)
+                    {
+                        for f in &c.layout {
+                            if f.kind.starts_with("length") {
+                                ui.label(format!("{}   {}", f.name, fields[&f.name]));
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    ui.colored_label(ui.visuals().warn_fg_color, e);
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Add named message").clicked() {
+                let mut saved = m.clone();
+                saved.on_connect = false;
+                saved.on_reconnect = false;
+                c.messages.push(saved)
+            }
+            let ready = self.history.lock().is_ok_and(|h| h.open);
+            if ui.add_enabled(ready, Button::new("Send message")).clicked()
+                && let Some(ch) = &self.channel
+            {
+                if ch.send.try_send(m.clone()).is_err() {
+                    self.error = "Busy or disconnected".into()
+                } else {
+                    self.error.clear()
+                }
+            }
+        });
+        if !self.error.is_empty() {
+            ui.colored_label(ui.visuals().warn_fg_color, &self.error);
+        }
+    }
+    fn timeline(&mut self, ui: &mut Ui, c: &mut Config) {
+        let Ok(mut h) = self.history.lock() else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Timeline");
+            ui.checkbox(&mut c.controls, "Control");
+            ui.checkbox(&mut c.scroll, "Auto-scroll");
+            if ui.button("Clear").clicked() {
+                h.rows.clear();
+                h.used = 0;
+                h.evicted = 0
+            }
+            ui.label(format!("{} evicted", h.evicted));
+            for (i, n) in ["Text", "Hex", "JSON"].iter().enumerate() {
+                ui.selectable_value(&mut self.inspect, i, *n);
+            }
+        });
+        line(ui, "Filter", &mut self.filter);
+        ScrollArea::vertical()
+            .id_salt("messages")
+            .stick_to_bottom(c.scroll)
+            .show(ui, |ui| {
+                for (i, row) in h.rows.iter().enumerate() {
+                    let e = &row.event;
+                    if e.control && !c.controls {
+                        continue;
+                    }
+                    let b = &e.bytes[..e.bytes.len().min(4096)];
+                    let mut text = match self.inspect {
+                        1 => ws::hex(b),
+                        2 => serde_json::from_slice::<serde_json::Value>(b)
+                            .and_then(|v| serde_json::to_string_pretty(&v))
+                            .unwrap_or_else(|_| String::from_utf8_lossy(b).into_owned()),
+                        _ => String::from_utf8_lossy(b).into_owned(),
+                    };
+                    if c.protocol == "custom" && e.code == 2 {
+                        let decoded = if b.len() == e.bytes.len() {
+                            layout::decode(&c.layout, b)
+                                .map(|v| format!("{v:?}"))
+                                .unwrap_or_else(|e| e)
+                        } else {
+                            "Large record".into()
+                        };
+                        text = format!("{decoded}\n{text}");
+                    }
+                    if e.code != 0 && !self.filter.is_empty() && !text.contains(&self.filter) {
+                        continue;
+                    }
+                    ui.push_id(i, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak(&row.time);
+                            ui.strong(&e.label);
+                            if e.code != 0 {
+                                ui.label(format!("{} B", e.bytes.len()));
+                                if ui.small_button("Copy preview").clicked() {
+                                    ui.ctx().copy_text(text.clone())
+                                }
+                                if c.protocol == "raw"
+                                    && matches!(e.code, 1 | 2)
+                                    && ui.small_button("Load to resend").clicked()
+                                {
+                                    self.composer.kind =
+                                        if e.code == 1 { "text" } else { "hex" }.into();
+                                    self.composer.data = if e.code == 1 {
+                                        String::from_utf8_lossy(&e.bytes).into_owned()
+                                    } else {
+                                        ws::hex(&e.bytes)
+                                    };
+                                }
+                            }
+                        });
+                        if !text.is_empty() {
+                            ui.monospace(text);
+                        }
+                        if b.len() < e.bytes.len() {
+                            ui.weak("First 4 KiB shown");
+                        }
+                    });
+                }
+            });
+    }
+}
+impl Tab {
+    pub(super) fn socket_editor(
+        &mut self,
+        ui: &mut Ui,
+        f: &mut Collection,
+        id: usize,
+        modal: bool,
+    ) {
+        self.started = true;
+        let ctx = ui.ctx().clone();
+        let busy = self.active.is_some();
+        if !busy && let Some(Err(e)) = self.reply.take() {
+            self.socket.channel = None;
+            if let Ok(mut h) = self.socket.history.lock() {
+                h.push(Event {
+                    label: e,
+                    code: 0,
+                    bytes: vec![],
+                    control: false,
+                })
+            }
+        }
+        let Some(d) = f.edits.requests.get_mut(&id) else {
+            return;
+        };
+        let before = d.clone();
+        let mut connect = false;
+        let mut save = false;
+        Panel::top("ws-head").show(ui, |ui| {
+            ui.label(&self.trail);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(if busy { "Disconnect" } else { "Connect" })
+                    .clicked()
+                {
+                    connect = true
+                }
+                if ui.button("Save").clicked() {
+                    save = true
+                }
+                if ui
+                    .add(TextEdit::singleline(&mut d.url).desired_width(f32::INFINITY))
+                    .changed()
+                {
+                    d.method = if d.url.starts_with("wss:") {
+                        "WSS"
+                    } else {
+                        "WS"
+                    }
+                    .into()
+                }
+            });
+            if f.doc.entries[id].scripts {
+                ui.checkbox(&mut self.skip_scripts, "Connect without scripts");
+            }
+        });
+        let profile = f.edits.profile.as_deref().unwrap_or(&f.doc.profile);
+        Panel::left("ws-composer")
+            .default_size(410.)
+            .resizable(true)
+            .show(ui, |ui| {
+                ScrollArea::vertical().show(ui, |ui| {
+                    ui.collapsing("Upgrade headers, authentication and TLS", |ui| {
+                        let mut remove = None;
+                        for (i, h) in d.headers.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut h.disabled, "Off");
+                                ui.add(TextEdit::singleline(&mut h.key).desired_width(110.));
+                                ui.add(TextEdit::singleline(&mut h.value).desired_width(155.));
+                                if ui.small_button("×").clicked() {
+                                    remove = Some(i)
+                                }
+                            });
+                        }
+                        if let Some(i) = remove {
+                            d.headers.remove(i);
+                        }
+                        if ui.button("Add header").clicked() {
+                            d.headers.push(Default::default())
+                        }
+                        auth_ui::request(ui, d, profile, &f.doc.entries[id].folder);
+                        self.tls_controls.owner = f.doc.path.clone();
+                        self.tls_controls.vault = Some(f.vault.clone());
+                        self.tls_controls
+                            .edit(ui, &mut d.tls, profile.tls.as_deref(), true);
+                    });
+                    if let Some(c) = d.socket.as_mut() {
+                        self.socket.compose(ui, c, busy)
+                    }
+                });
+            });
+        if let Some(c) = d.socket.as_mut() {
+            CentralPanel::default().show(ui, |ui| self.socket.timeline(ui, c));
+        }
+        if *d != before {
+            f.generation += 1
+        }
+        if save || !modal && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::S)) {
+            f.save(&ctx)
+        }
+        if connect {
+            if busy {
+                if let Some(ch) = self.socket.channel.take() {
+                    ch.disconnect()
+                }
+                if self.prompt.is_some()
+                    || self.inbox.is_some()
+                        && self.socket.history.lock().is_ok_and(|h| h.rows.is_empty())
+                {
+                    self.active = None;
+                    self.reply = Some(Err("Disconnected".into()))
+                }
+            } else if let Some(cfg) = f.edits[&id].socket.clone() {
+                let history = self.socket.history.clone();
+                let repaint = ctx.clone();
+                let (channel, session) = ws::channel(move |event| {
+                    if let Ok(mut h) = history.lock() {
+                        h.push(event)
+                    }
+                    repaint.request_repaint()
+                });
+                self.socket.channel = Some(channel);
+                self.socket.pending = Some((session, *cfg));
+                self.dispatch(&ctx, Some((f, id)));
+                self.socket.pending = None;
+            }
+            ctx.request_repaint()
+        }
+    }
+}
+
+#[test]
+fn history_budget_releases() {
+    let mut h = History::default();
+    let event = |n| Event {
+        label: "Received".into(),
+        code: 2,
+        bytes: vec![1; n],
+        control: false,
+    };
+    for _ in 0..10000 {
+        h.push(event(20))
+    }
+    assert_eq!((h.rows.len(), h.evicted), (1000, 9000));
+    h.push(event(ws::LIMIT));
+    assert_eq!(h.rows.len(), 1);
+    let mut more: Vec<History> = (0..4).map(|_| History::default()).collect();
+    for t in &mut more {
+        t.push(event(ws::LIMIT))
+    }
+    assert_eq!(more[3].evicted, 1);
+    drop(h);
+    more[3].push(event(ws::LIMIT));
+    assert_eq!(more[3].rows.len(), 1);
+}

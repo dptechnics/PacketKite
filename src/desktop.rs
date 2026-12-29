@@ -5,6 +5,7 @@ mod find;
 pub(crate) mod logbook;
 mod response;
 mod settings;
+mod socket;
 pub mod style;
 mod vault;
 use packetkite::{
@@ -97,6 +98,7 @@ fn done<T>(job: &mut Option<Job<T>>) -> Option<T> {
 
 #[derive(Default)]
 struct Tab {
+    socket: socket::PanelState,
     recording: Option<logbook::Ticket>,
     viewer: viewer::Viewer,
     progress: packetkite::body::wire::Progress,
@@ -165,6 +167,17 @@ impl Tab {
         logbook: &mut logbook::PanelState,
     ) {
         let ctx = ui.ctx().clone();
+        if let Some((path, id)) = &self.key
+            && let Some(file) = store.docs.get_mut(path)
+            && file.edits.get(id).is_some_and(|d| d.socket.is_some())
+        {
+            let generation = file.generation;
+            self.socket_editor(ui, file, *id, modal);
+            if generation != file.generation {
+                store.wake()
+            }
+            return;
+        }
         let popup = Popup::is_any_open(&ctx) || modal;
         let shortcut = !popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let c = colors(ui);
@@ -531,7 +544,9 @@ impl Desktop {
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.colored_label(c.accent, "●");
-                    ui.label(if self.tabs[self.current].active.is_some() {
+                    ui.label(if self.tabs[self.current].socket.channel.is_some() {
+                        "WebSocket"
+                    } else if self.tabs[self.current].active.is_some() {
                         "Sending…"
                     } else {
                         "Ready"
