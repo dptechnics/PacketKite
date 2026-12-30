@@ -4,11 +4,14 @@ PacketKite is a native Rust desktop client for HTTP, WebSocket and
 Socket.IO. Open a Postman Collection v2.1 or OpenAPI 3 file, edit requests
 and inspect responses without an account or a browser runtime.
 
+**Windows x64 · v0.1.0-beta.1** &nbsp; [Download MSI](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.1/packetkite-0.1.0-beta.1-windows-x86_64.msi) · [Portable ZIP](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.1/packetkite-0.1.0-beta.1-windows-x86_64.zip) · [Release notes and checksums](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.1)
+
+![PacketKite in dark mode showing a GET request for weather station devices and a formatted JSON response with HTTP 200 OK.](docs/screenshots/http-dark.png)
+
 ## Try the Windows x64 beta
 
-Download [PacketKite v0.1.0-beta.1](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.1).
 The Windows packages are unsigned. Compare the SHA-256 hash of your
-download with the matching line in `SHA256SUMS`.
+download with the matching line in [SHA256SUMS](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.1/SHA256SUMS).
 
 - **Portable ZIP** — extract the whole archive and run `packetkite.exe`.
   Keep `kite.exe` beside it. No administrator access is required.
@@ -29,6 +32,13 @@ for details.
 
 Developed by DPTechnics under [GPL-3.0-only](LICENSE).
 See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Inspect WebSocket messages
+
+Save a named message, send it over a WebSocket and compare the outgoing
+and incoming bytes in the timeline. This example uses a local echo server.
+
+![PacketKite in light mode showing a WebSocket connection and the same 19-byte message sent and received in hex.](docs/screenshots/websocket-light.png)
 
 ## Appearance
 
