@@ -1,11 +1,34 @@
 # PacketKite
 
-Native HTTP and WebSocket client for Postman v2.1 and OpenAPI 3 files.
-Development build by DPTechnics, GPL-3.0-only. See [LICENSE](LICENSE).
-No account, telemetry or browser runtime. The local build has no release
-key and makes no live update requests. Help → Check for updates reports
-when verification is unavailable. See [packaging](packaging/README.md)
-and [validation limits](PROGRESS.md).
+PacketKite is a native Rust desktop client for HTTP, WebSocket and
+Socket.IO. Open a Postman Collection v2.1 or OpenAPI 3 file, edit requests
+and inspect responses without an account or a browser runtime.
+
+## Try the Windows x64 beta
+
+Download [PacketKite v0.1.0-beta.1](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.1).
+The Windows packages are unsigned. Compare the SHA-256 hash of your
+download with the matching line in `SHA256SUMS`.
+
+- **Portable ZIP** — extract the whole archive and run `packetkite.exe`.
+  Keep `kite.exe` beside it. No administrator access is required.
+- **MSI** — install for all users with administrator approval. The installer
+  adds the installation directory to the machine PATH. Open a new terminal
+  and run `kite` to launch PacketKite.
+
+Start with a copy of a collection. Sending a request from a collection can
+save your edits to the source file. Postman scripts and tests never run.
+Check the [session and privacy settings](#sessions-and-privacy) before
+working with sensitive data.
+
+This beta has no telemetry and makes no live update checks. Windows
+accessibility APIs currently expose no editor controls. Physical high-DPI
+and multi-monitor behavior, Postman desktop import, Linux and macOS
+remain unverified. See the [release notes](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.1)
+for details.
+
+Developed by DPTechnics under [GPL-3.0-only](LICENSE).
+See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Appearance
 
@@ -23,18 +46,9 @@ the release comparisons, limitations and test commands.
 
 Use stable Rust with rustfmt and Clippy. The tested Windows GNU setup uses x64 MinGW GCC, CMake 3.30 and Ninja. The aws-lc-rs provider needs native build tools. Linux needs a working X11 or Wayland desktop with an XDG file portal and, for the glow fallback, OpenGL. macOS needs Xcode command line tools. Linux and macOS builds remain unverified.
 
-This Windows workspace has an ignored local toolchain. In a new PowerShell session in this directory, the following changes affect only the current shell.
-
-```powershell
-$env:CARGO_HOME="$PWD\.local\cargo"
-$env:RUSTUP_HOME="$PWD\.local\rustup"
-$env:PATH="$env:CARGO_HOME\bin;C:\Espressif\tools\cmake\3.30.2\bin;C:\Espressif\tools\ninja\1.12.1;$env:PATH"
-$env:CMAKE_GENERATOR="Ninja"
-cargo build --release --locked
-.\target\release\packetkite.exe
-```
-
-With a standard Rust installation, use `cargo run --release --locked`. The uninstrumented executable is in `target/release`. Run the following before handoff.
+Run `cargo run --release --locked` from the repository root. The compiled
+executables are in `target/release`. To verify a source build, run the
+following checks.
 
 ```
 cargo fmt --all -- --check
@@ -269,7 +283,7 @@ explicitly saved. Closing or replacing a result releases its temporary file.
 A restored session has only its retained preview. See [M2e limits and
 measurements](measurements/BODIES.md).
 
-### M2e.1 inspection and selection
+### Inspection and selection
 
 Choose **CBOR** on the response toolbar or **Tree** in the CBOR editor.
 Select **Split Hex** and drag the divider to adjust the panels. Select a
@@ -357,7 +371,7 @@ data and personal information can evade detection. See the
    Save As, then export to a new file. Clear while a delayed request runs.
    Confirm no late row appears and restart with the HAR still present.
 
-## Review scope
+## Compatibility and limits
 
 Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Postman scripts and tests stay in the file and never run. Select Learn more beside the warning for details. Send and Connect need no script confirmation. Response previews retain up to 512 KiB each within a shared 8 MiB budget. Raw and Hex views use 16 KiB pages.
 

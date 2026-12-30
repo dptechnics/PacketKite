@@ -1,3 +1,5 @@
+> Historical milestone brief. For current setup and usage, see [README.md](README.md).
+
 Build PacketKite, an open-source native Rust desktop client for HTTP and WebSockets.
 Read DESIGN.md and any repository instructions first. Inspect existing work and preserve it.
 Implement M0 and M1 as a working end-to-end slice, then stop for review.

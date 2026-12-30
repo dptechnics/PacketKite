@@ -353,7 +353,7 @@ impl Desktop {
             });
         if self.about {
             egui::Window::new("About PacketKite").open(&mut self.about).show(&ctx,|ui|{
-                ui.label("PacketKite 0.1.0 · © 2026 DPTechnics\nGPL-3.0-only · No warranty. Redistribution permitted under GPLv3.");
+                ui.label(concat!("PacketKite ", env!("CARGO_PKG_VERSION"), " · © 2026 DPTechnics\nGPL-3.0-only · No warranty. Redistribution permitted under GPLv3."));
                 ScrollArea::vertical().max_height(280.).show(ui,|ui|{ui.label(include_str!("../../LICENSE"));});
             });
         }

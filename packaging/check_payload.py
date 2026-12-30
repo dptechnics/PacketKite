@@ -58,7 +58,9 @@ def check_package(path, portable, root):
     cabinet(path, cab)
     subprocess.run(["expand.exe", "-F:*", cab, root], check=True, stdout=subprocess.PIPE)
     with zipfile.ZipFile(portable) as archive:
-        base = f"packetkite-{version}/"
+        base = portable.name.removesuffix("-windows-x86_64.zip") + "/"
+        if base.rstrip("/").removeprefix("packetkite-").split("-")[0] != version:
+            raise ValueError("Installer version does not match portable archive")
         expected = {p.removeprefix(base) for p in archive.namelist() if p.startswith(base)}
         found = set()
 

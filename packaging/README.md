@@ -1,4 +1,4 @@
-# PacketKite local test packages
+# Building PacketKite packages
 
 Build from a clean tracked checkout. Run `cargo build --release --locked`
 with the native stable toolchain and the default software backend.
@@ -23,7 +23,11 @@ The script packages the tracked source at HEAD, the lockfile, GPL text,
 current-target dependency inventory and available license files.
 Review the inventory for missing notices and non-code assets. Build and
 test on each target, verify dependencies and compare the checksum file.
-These are private, unsigned test artifacts. Do not distribute them.
+The scripts create unsigned candidates. Verify the source revision,
+checksums, licenses and release notes before distributing a build.
+The Windows installer uses the numeric portion of the Cargo version.
+A beta and its stable counterpart can share an MSI version number.
+Avoid installing the beta over a stable release with the same number.
 
 ## Release feed contract
 

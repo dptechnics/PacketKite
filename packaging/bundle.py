@@ -196,7 +196,9 @@ def main():
                             z.write(f,f.relative_to(stage.parent))
                 if opts.msi:
                     from windows import build
-                    build(stage, out/(NAME+"-windows-x86_64.msi"),VERSION)
+                    # Windows Installer stores three numeric fields. Keep the
+                    # prerelease label in the package name and application.
+                    build(stage, out/(NAME+"-windows-x86_64.msi"),VERSION.split("-")[0])
             else:
                 linux(stage,out,platform.machine())
     checksums(out)

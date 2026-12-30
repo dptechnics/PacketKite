@@ -1,6 +1,7 @@
 # Cargo builds and local toolchains
 target/
 /.local/
+/offline/
 *.exe
 *.dll
 *.pdb

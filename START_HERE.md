@@ -1,3 +1,5 @@
+> Historical milestone brief. For current setup and usage, see [README.md](README.md).
+
 # PacketKite · Codex handoff
 
 The engineering baseline is DESIGN.md, specification 1.0, dated 18 December 2026. This is a specification and fixture bundle. It contains no desktop executable or deployment credentials.

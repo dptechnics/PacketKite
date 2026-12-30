@@ -1,5 +1,15 @@
 # PacketKite handoff
 
+## Windows beta preparation
+
+The first Windows candidate uses Cargo version 0.1.0-beta.1 and numeric
+MSI version 0.1.0. About reads the package version. See [release notes](RELEASE_NOTES.md)
+for scope and [installer evidence](measurements/RELEASE_CHECKS.md) for
+the preceding 0.1.0 build. The offline validation kit remains local.
+The history scan included 35 commits, 767 file objects and OCR of 149
+PNG images. Flagged credential patterns were synthetic test inputs.
+The Windows release build remaps local source paths.
+
 ## Windows follow-up
 
 [Both accessibility APIs](measurements/RELEASE_CHECKS.md) found zero
