@@ -235,6 +235,7 @@ fn operation_choices_survive_save_and_convert_examples() {
     assert_eq!(doc.diagnostics(), "");
     let entry = &doc.entries[0];
     let mut d = entry.draft.clone();
+    assert!(!entry.documentation.as_ref().unwrap().contains("null"));
     let c = entry.choices.as_ref().unwrap();
     c.server(&mut d, &c.servers[1]);
     c.body(&mut d, 1);

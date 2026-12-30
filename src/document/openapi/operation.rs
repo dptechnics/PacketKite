@@ -151,10 +151,19 @@ impl Resolver {
         let mut cookies = vec![];
         let mut query = vec![];
         let mut encoded_params = std::collections::BTreeSet::new();
-        let mut docs = vec![
-            op["description"].as_str().unwrap_or("").to_owned(),
-            format!("Tags {}", op["tags"]),
-        ];
+        let mut docs = vec![];
+        if let Some(description) = op["description"].as_str().filter(|v| !v.is_empty()) {
+            docs.push(description.to_owned())
+        }
+        if let Some(tags) = op["tags"].as_array().filter(|tags| !tags.is_empty()) {
+            docs.push(format!(
+                "Tags · {}",
+                tags.iter()
+                    .filter_map(V::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
         for level in [item, op] {
             for raw in level["parameters"].as_array().into_iter().flatten() {
                 let (file, mut p) = self.resolve(path.to_owned(), raw.clone())?;
@@ -220,13 +229,27 @@ impl Resolver {
 
             let values =
                 super::parameters::serialize(&p, &name, &location, value, &mut encoded_params)?;
-            docs.push(format!(
-                "{location} {name} · {} · example {value} · default {} · choices {} · {}",
-                if required { "required" } else { "optional" },
-                schema["default"],
-                schema["enum"],
-                p["description"].as_str().unwrap_or("")
-            ));
+            let mut details = vec![
+                format!("{location} {name}"),
+                if required {
+                    "required".into()
+                } else {
+                    "optional".into()
+                },
+            ];
+            if let Some(example) = p.get("example").or(named).or_else(|| schema.get("example")) {
+                details.push(format!("example {example}"))
+            }
+            if let Some(default) = schema.get("default") {
+                details.push(format!("default {default}"))
+            }
+            if let Some(options) = schema.get("enum") {
+                details.push(format!("choices {options}"))
+            }
+            if let Some(desc) = p["description"].as_str() {
+                details.push(desc.into())
+            }
+            docs.push(details.join(" · "));
             for (key, value) in values {
                 match location.as_str() {
                     "path" => {
@@ -306,10 +329,16 @@ impl Resolver {
             let mut bodies = vec![];
             for (media, fields) in content {
                 let schema = self.resolve(file.clone(), fields["schema"].clone())?.1;
-                docs.push(format!(
-                    "Request {media} · required fields {}",
-                    schema["required"]
-                ));
+                if let Some(required) = schema["required"].as_array().filter(|v| !v.is_empty()) {
+                    docs.push(format!(
+                        "{media} · required fields {}",
+                        required
+                            .iter()
+                            .filter_map(V::as_str)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
                 let mut examples = self.examples(&file, fields, media, &mut budget)?;
                 if examples.is_empty() {
                     let text = schema

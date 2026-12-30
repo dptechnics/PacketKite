@@ -70,3 +70,23 @@ forwarding. Private working set samples at one through five windows were
 The two-window sample precedes file forwarding. After closing additional
 windows one remained. HTTP loopback smoke observed 200/79 bytes, 404/82,
 200/104857600 and expected timeout after two seconds.
+
+## Native editor and packaging follow-up
+
+A disposable 3.1 JSON contract with two loopback bases, two request
+media examples and anonymous or bearer security was opened on the
+isolated Windows desktop. The release UI selected the second server,
+text/plain and bearer, then saved. The driver verified that paths stayed
+equal, the URL ended in /v2/devices, the body contained X1 and auth kept
+the unresolved {{token}}. No network request was issued. Operation
+details now scroll within the editor and omit missing optional metadata.
+
+The local archive at 1b75592 passed all three checksums, 401 tracked
+source paths, 259 notice folders, installer table checks, an offline
+locked rebuild and a portable WebSocket smoke check. This preceded the
+operation-details display adjustment. Eleven license texts are supplied
+separately with provenance. The MSI was inspected without installation.
+
+A 100 MiB restore test timed out in its five-second wait helper during
+a run overlapping a release build. It passed alone with the same timeout.
+This observation does not identify a cause.

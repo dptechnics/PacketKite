@@ -278,44 +278,57 @@ impl Collection {
         if let Some(doc) = &entry.documentation {
             ui.push_id((&self.doc.path, id, "details"), |ui| {
                 ui.collapsing("Operation details", |ui| {
-                    ui.label(doc);
-                    if let Some(c) = &entry.choices {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Server");
-                            for base in &c.servers {
-                                if ui.button(base).clicked() {
-                                    c.server(draft, base);
-                                    self.generation += 1;
+                    ScrollArea::vertical()
+                        .id_salt("operation-options")
+                        .max_height((ui.available_height() * 0.4).max(64.))
+                        .show(ui, |ui| {
+                            if !doc.is_empty() {
+                                ui.label(doc);
+                            }
+                            if let Some(c) = &entry.choices {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Server");
+                                    for base in &c.servers {
+                                        if ui.button(base).clicked() {
+                                            c.server(draft, base);
+                                            self.generation += 1;
+                                        }
+                                    }
+                                });
+                                if !c.bodies.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Replace body and Content-Type");
+                                        for (i, (media, name, text)) in c.bodies.iter().enumerate()
+                                        {
+                                            if ui
+                                                .button(format!("{media} · {name}"))
+                                                .on_hover_text(
+                                                    text.chars().take(512).collect::<String>(),
+                                                )
+                                                .clicked()
+                                            {
+                                                c.body(draft, i);
+                                                self.generation += 1;
+                                            }
+                                        }
+                                    });
+                                }
+                                if !c.security.is_empty() {
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Authentication");
+                                        for (name, auth) in &c.security {
+                                            if ui
+                                                .button(format!("{name} · {}", auth.label()))
+                                                .clicked()
+                                            {
+                                                draft.auth = Some(Box::new(auth.clone()));
+                                                self.generation += 1;
+                                            }
+                                        }
+                                    });
                                 }
                             }
                         });
-                        if !c.bodies.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Replace body and Content-Type");
-                                for (i, (media, name, text)) in c.bodies.iter().enumerate() {
-                                    if ui
-                                        .button(format!("{media} · {name}"))
-                                        .on_hover_text(text.chars().take(512).collect::<String>())
-                                        .clicked()
-                                    {
-                                        c.body(draft, i);
-                                        self.generation += 1;
-                                    }
-                                }
-                            });
-                        }
-                        if !c.security.is_empty() {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Authentication");
-                                for (name, auth) in &c.security {
-                                    if ui.button(format!("{name} · {}", auth.label())).clicked() {
-                                        draft.auth = Some(Box::new(auth.clone()));
-                                        self.generation += 1;
-                                    }
-                                }
-                            });
-                        }
-                    }
                 })
             });
         }
