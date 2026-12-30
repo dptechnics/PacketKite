@@ -3,10 +3,11 @@
 ## Windows follow-up
 
 [Both accessibility APIs](measurements/RELEASE_CHECKS.md) found zero
-PacketKite controls and detected the reference child. The administrator
-prompt was cancelled before installation. Verified no registered product,
-application directory or machine PATH entry remained. Installer lifecycle
-testing still requires an administrator at the Windows prompt.
+PacketKite controls and detected the reference child. Two authorized
+MSI runs passed installation, repair, synthetic upgrade, downgrade
+rejection and removal. The first combined cleanup assertion failed.
+The instrumented repeat confirmed exact machine PATH restoration, no
+registration and no installation directory. See the report for limits.
 
 ## Release checks for 4bd0f12
 

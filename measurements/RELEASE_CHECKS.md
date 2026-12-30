@@ -1,8 +1,8 @@
 # Windows release checks, 2026-12-30
 
 Candidate 4bd0f12 on x86_64-pc-windows-gnu. Software renderer, one
-1920×1200 display, 96 DPI. No remote traffic, changes to machine PATH,
-installation, signing or publication. Keep the candidate private.
+1920×1200 display, 96 DPI. The initial offline pass was followed by an authorized machine-wide
+installer test. No signing or publication. Keep the candidate private.
 
 ## Packages and upgrade
 
@@ -22,18 +22,34 @@ check. Its ProductCode changed while UpgradeCode and component identities
 stayed stable. The upgrade table includes equal and older versions and
 the launch condition blocks newer installed versions.
 
-The machine-wide MSI writes Program Files and the machine PATH. This
-non-admin host has no available disposable Windows VM. Actual MSI install,
-repair, upgrade, downgrade rejection, rollback, uninstall and PATH cleanup
-remain untested. Authenticode reported NotSigned for the MSI, packetkite.exe
-and kite.exe. No current code-signing certificate with a private key was
-found. Live update checks remain disabled without a configured release key.
+### Authorized Windows Installer test
 
-The owner authorized an on-host test with the release MSI and a synthetic
-0.1.1 upgrade. Windows reported cancellation of the elevation prompt before
-the test script started. Afterward MsiEnumRelatedProducts returned 259,
-both product states were unknown, and neither a Program Files directory
-nor a PacketKite machine PATH entry existed. No lifecycle result is implied.
+After an earlier cancelled prompt, the owner approved two elevated runs
+on this PC. Both runs used the actual 0.1.0 MSI and a temporary 0.1.1
+MSI containing the same binaries. Neither test package was present at
+preflight. Both runs produced the following Windows Installer results.
+
+| Operation | Exit | Observation |
+|---|---:|---|
+| Install 0.1.0 | 0 | One registered product and one machine PATH entry |
+| Forced repair | 0 | Both installed executable hashes matched |
+| Upgrade to synthetic 0.1.1 | 0 | Only the new product remained registered |
+| Attempt to reinstall 0.1.0 | 1603 | Expected newer-version launch condition in log, 0.1.1 intact |
+| Uninstall 0.1.1 | 0 | No related registration, application directory or PacketKite PATH entry |
+
+Registration, version, both executable hashes and exactly one PATH
+entry were checked after every step before removal. The first combined
+cleanup assertion failed without identifying the condition. All 13 final
+machine PATH entries appeared in order in the inherited process PATH.
+Exact restoration on the first run cannot be established. The instrumented
+repeat passed on the first cleanup sample, including exact raw PATH text,
+registry type and expanded PATH. Independent MSI queries confirmed neither
+product was installed. No manual PATH edits were made. Forced rollback
+and upgrades between different executable versions remain untested.
+
+Authenticode reported NotSigned for the MSI, packetkite.exe and kite.exe.
+No current code-signing certificate with a private key was found. Live
+update checks remain disabled without a configured release key.
 
 ## Desktop
 
