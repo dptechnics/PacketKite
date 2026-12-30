@@ -36,6 +36,22 @@ def inspect_app(shell, args, reference, pid):
         $ErrorActionPreference = 'Stop'
         trap {{ $_ | Out-File -Encoding utf8 ./error.txt; exit 1 }}
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        Add-Type -AssemblyName Accessibility
+        Add-Type -ReferencedAssemblies Accessibility -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class AccessibleClient {{
+    [DllImport("oleacc.dll")]
+    private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid,
+        [MarshalAs(UnmanagedType.Interface)] out Accessibility.IAccessible client);
+    public static int Children(IntPtr hwnd) {{
+        Guid iid = typeof(Accessibility.IAccessible).GUID;
+        Accessibility.IAccessible client;
+        Marshal.ThrowExceptionForHR(AccessibleObjectFromWindow(hwnd, 0xFFFFFFFC, ref iid, out client));
+        return client.accChildCount;
+    }}
+}}
+'@
         $ref = [Windows.Automation.AutomationElement]::FromHandle([IntPtr]{reference})
         if ($ref.Current.ProcessId -ne {pid}) {{ throw 'Wrong control process' }}
         $descendants = $ref.FindAll([Windows.Automation.TreeScope]::Descendants,
@@ -47,7 +63,10 @@ def inspect_app(shell, args, reference, pid):
         $items = $root.FindAll([Windows.Automation.TreeScope]::Descendants,
                                [Windows.Automation.Condition]::TrueCondition)
         $types = foreach ($item in $items) {{ $item.Current.ControlType.ProgrammaticName }}
-        @($referenceTypes, $root.Current.ControlType.ProgrammaticName, $items.Count, $types) |
+        $refCount = [AccessibleClient]::Children([IntPtr]{reference})
+        $appCount = [AccessibleClient]::Children([IntPtr]{hwnd})
+        @("MSAA reference $refCount, PacketKite $appCount", $referenceTypes,
+          $root.Current.ControlType.ProgrammaticName, $items.Count, $types) |
             Out-File -Encoding utf8 -FilePath ./tree.txt
         """
         child = win.launch(str(shell), args=args+[command])

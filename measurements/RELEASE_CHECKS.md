@@ -29,6 +29,12 @@ remain untested. Authenticode reported NotSigned for the MSI, packetkite.exe
 and kite.exe. No current code-signing certificate with a private key was
 found. Live update checks remain disabled without a configured release key.
 
+The owner authorized an on-host test with the release MSI and a synthetic
+0.1.1 upgrade. Windows reported cancellation of the elevation prompt before
+the test script started. Afterward MsiEnumRelatedProducts returned 259,
+both product states were unknown, and neither a Program Files directory
+nor a PacketKite machine PATH entry existed. No lifecycle result is implied.
+
 ## Desktop
 
 Windows UI Automation found the correct packaged application process and
@@ -37,6 +43,12 @@ named WinForms reference button as ControlType.Pane on the private desktop.
 Control discovery failed for PacketKite. Role fidelity on this desktop
 is limited. Require an accessibility provider and repeat with a screen
 reader on an interactive desktop before claiming support.
+
+The follow-up probe also queried the MSAA client object through
+AccessibleObjectFromWindow. The reference window reported one child
+and PacketKite reported zero. UI Automation again found the named
+reference control and zero PacketKite descendants. These results cover
+the initial window on the isolated desktop, without a screen reader.
 
 The egui regression checks the GET, Send and selected Settings labels
 against their clipping rectangles at 1280×800 and 820×520 logical points,

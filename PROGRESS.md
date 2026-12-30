@@ -1,5 +1,13 @@
 # PacketKite handoff
 
+## Windows follow-up
+
+[Both accessibility APIs](measurements/RELEASE_CHECKS.md) found zero
+PacketKite controls and detected the reference child. The administrator
+prompt was cancelled before installation. Verified no registered product,
+application directory or machine PATH entry remained. Installer lifecycle
+testing still requires an administrator at the Windows prompt.
+
 ## Release checks for 4bd0f12
 
 [Evidence and reproduction](measurements/RELEASE_CHECKS.md). Formatting,
