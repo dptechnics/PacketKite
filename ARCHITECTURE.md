@@ -590,7 +590,7 @@ The desktop event loop owns windows. Each software window has its own egui
 context, input, texture atlas and surface. The source font definitions are
 cached process-wide. Glow uses deferred native viewports. Each Desktop owns
 a directory scan, expansion state and tabs. A tab has a unique widget ID,
-selection and scrolling, script confirmation, response and cancellable
+selection and scrolling, a non-blocking script warning, response and cancellable
 transport job. Only temporary tabs use a private draft.
 
 Each reply reserves preview capacity as chunks arrive. The 8 MiB shared

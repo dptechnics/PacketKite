@@ -574,7 +574,6 @@ impl Desktop {
                         return false;
                     }
                     tab.key = key.clone();
-                    tab.skip_scripts = false;
                 }
                 true
             });

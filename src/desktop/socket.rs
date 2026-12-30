@@ -585,7 +585,7 @@ impl Tab {
                 }
             });
             if f.doc.entries[id].scripts {
-                ui.checkbox(&mut self.skip_scripts, "Connect without scripts");
+                super::collection::script_notice(ui);
             }
         });
         let profile = f.edits.profile.as_deref().unwrap_or(&f.doc.profile);

@@ -6,6 +6,31 @@ use packetkite::{
 };
 use std::sync::Arc;
 
+/// Informational only. Postman events are retained as source, never executed.
+pub(super) fn script_notice(ui: &mut Ui) {
+    ui.horizontal_wrapped(|ui| {
+        let color = ui.visuals().warn_fg_color;
+        let (icon, _) = ui.allocate_exact_size(vec2(14., 16.), Sense::hover());
+        let center = icon.center();
+        let stroke = Stroke::new(1.3, color);
+        ui.painter().add(Shape::closed_line(vec![
+            center + vec2(0., -6.5),
+            center + vec2(6.5, 5.5),
+            center + vec2(-6.5, 5.5),
+        ], stroke));
+        ui.painter().line_segment([center - vec2(0., 2.), center + vec2(0., 1.5)], stroke);
+        ui.painter().circle_filled(center + vec2(0., 3.5), 0.8, color);
+        ui.colored_label(color, "Postman scripts and tests won’t run.");
+        let link = ui.link("Learn more");
+        Popup::menu(&link).width(310.).show(|ui| {
+            ui.style_mut().wrap_mode=Some(TextWrapMode::Wrap);
+            ui.strong("What changes in PacketKite?");
+            ui.label("PacketKite preserves Postman scripts in the file but never runs them, including scripts inherited from a folder or collection.");
+            ui.label("If a script normally sets a token, header or variable, supply it yourself before sending. Postman tests won’t check the response.");
+        });
+    });
+}
+
 type Saved = Result<Option<(Document, Edits)>, String>;
 
 pub(super) struct Collection {
@@ -76,16 +101,13 @@ impl Collection {
             self.failure = None;
         }
     }
-    pub fn plan(&self, id: usize, skip_scripts: bool) -> Result<Pending, String> {
+    pub fn plan(&self, id: usize) -> Result<Pending, String> {
         let e = &self.doc.entries[id];
         if let Some(reason) = &e.blocked {
             return Err(reason.clone());
         }
         if e.inconsistent && !self.edits[&id].reconcile {
             return Err("Choose raw URL or components before sending".into());
-        }
-        if e.scripts && !skip_scripts {
-            return Err("Confirm sending without scripts first".into());
         }
         let d = &self.edits[&id];
         if e.required_body
@@ -221,7 +243,6 @@ impl Collection {
         id: usize,
         busy: bool,
         trail: &str,
-        skip_scripts: &mut bool,
         controls: &mut super::tls_ui::Controls,
     ) -> bool {
         let entry = &self.doc.entries[id];
@@ -265,10 +286,7 @@ impl Collection {
             return false;
         }
         if entry.scripts {
-            ui.checkbox(
-                skip_scripts,
-                "Send without scripts or tests (preserved, never executed)",
-            );
+            script_notice(ui);
         }
 
         let profile = self.edits.profile.as_deref().unwrap_or(&self.doc.profile);
@@ -402,6 +420,35 @@ mod tests {
         time::{Duration, sleep, timeout},
     };
 
+    #[test]
+    fn local_and_inherited_scripts_are_advisory_and_preserved() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mixed.json");
+        let mut source: serde_json::Value =
+            serde_json::from_str(include_str!("../../fixtures/postman/mixed.json")).unwrap();
+        let event = serde_json::json!([{"listen":"prerequest","script":{"exec":["throw new Error('never run')"]}}]);
+        source["item"][0]["event"] = event.clone();
+        fs::write(&path, source.to_string()).unwrap();
+        let mut file = Collection::new(Document::open(&path).unwrap());
+        assert!(file.doc.entries[0].scripts);
+        assert!(!file.doc.entries[1].scripts);
+        file.select(0);
+        assert!(matches!(file.plan(0),Err(e) if e.contains("{{host}}")));
+        file.edits.get_mut(&0).unwrap().url = "http://127.0.0.1:18080/login".into();
+        file.plan(0).unwrap();
+        source["event"] = event.clone();
+        fs::write(&path, source.to_string()).unwrap();
+        let mut file = Collection::new(Document::open(&path).unwrap());
+        assert!(file.doc.entries[1].scripts);
+        file.select(1);
+        file.edits.get_mut(&1).unwrap().url = "ws://127.0.0.1:18080/events".into();
+        file.plan(1).unwrap();
+        file.doc.save(&file.edits).unwrap().unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved["event"], event);
+        assert_eq!(saved["item"][0]["event"], event);
+    }
+
     #[tokio::test]
     async fn queued_save_keeps_metadata_after_variable_deletion() {
         let temp = tempfile::tempdir().unwrap();
@@ -425,7 +472,7 @@ mod tests {
         let answers =
             packetkite::access::Answers::from([("private".into(), "queued-canary-6342".into())]);
         let _plan = file
-            .plan(0, true)
+            .plan(0)
             .unwrap()
             .prepare()
             .unwrap()
@@ -446,7 +493,7 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         file.edits.get_mut(&0).unwrap().headers[0].value = "{{private}}".into();
         let _plan = file
-            .plan(0, true)
+            .plan(0)
             .unwrap()
             .prepare()
             .unwrap()

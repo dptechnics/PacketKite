@@ -124,7 +124,6 @@ struct Tab {
     page: usize,
     started: bool,
     save_as: bool,
-    skip_scripts: bool,
 }
 impl Tab {
     fn temporary() -> Self {
@@ -142,7 +141,7 @@ impl Tab {
         self.page = 0;
         self.headers = false;
         let plan = match target.as_mut() {
-            Some((f, id)) => f.plan(*id, self.skip_scripts),
+            Some((f, id)) => f.plan(*id),
             None => packetkite::access::Pending::capture(&self.draft, &Default::default(), &[]),
         };
         match plan {
@@ -213,14 +212,7 @@ impl Tab {
                 .and_then(|(p, i)| store.docs.get_mut(p).map(|f| (f, *i)));
             let before = file.as_ref().map(|(f, _)| f.generation);
             let send = if let Some((f, id)) = file.as_mut() {
-                f.edit(
-                    ui,
-                    *id,
-                    busy,
-                    &self.trail,
-                    &mut self.skip_scripts,
-                    &mut self.tls_controls,
-                )
+                f.edit(ui, *id, busy, &self.trail, &mut self.tls_controls)
             } else {
                 ui.label(heading("New request"));
                 ui.add_space(4.);

@@ -1,5 +1,22 @@
 # PacketKite handoff
 
+## Script notice
+
+The owner requested a non-blocking warning in place of the explicit
+confirmation in DESIGN.md §3.1. Send and Connect no longer require a
+checkbox. Learn more opens local help. Scripts remain inert and preserved.
+The design file is unchanged. Existing variable and authentication checks
+still apply.
+
+Windows x64 software release, isolated desktop and temporary profile.
+One Send with a local pre-request script produced a single GET and 200 OK.
+The help popup opened in place. Connect with an inherited script passed
+19-byte send, pong, close 1000 and disconnected restart. Both source
+copies remained byte-identical. Private working set was 10.109 MiB before
+HTTP selection and 12,595,200 bytes after WebSocket send. README loopback
+smoke, formatting, Clippy, release build and 165 enabled tests passed.
+Seven opt-in cases skipped. Other platforms and Glow were not rerun.
+
 ## Completion pass on feature/m5-distribution
 
 [Review by decision and release measurements](measurements/DESIGN_REVIEW.md).
