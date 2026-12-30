@@ -25,7 +25,7 @@ def read_frame(stream, opcode):
     return bytes(b ^ mask[i%4] for i,b in enumerate(stream.read(head[1]-128)))
 
 
-def respond(listener,received,seconds,finished):
+def respond(listener,received,seconds,finished,connected):
     with listener.accept()[0] as peer:
         peer.settimeout(8)
         f = peer.makefile("rb")
@@ -38,6 +38,7 @@ def respond(listener,received,seconds,finished):
         peer.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
                      b"Connection: Upgrade\r\nSec-WebSocket-Accept: "+
                      base64.b64encode(digest.digest())+b"\r\n\r\n")
+        connected.set()
         data = read_frame(f,2)
         assert data == Path("fixtures/binary/read-devices.bin").read_bytes()
         received.append(data)
@@ -69,17 +70,19 @@ def main():
         seconds=int(os.environ.get("KITE_SOCKET_SOAK","0"))
         assert 0<=seconds<=3600
         finished=threading.Event()
-        thread=threading.Thread(target=respond,args=(listener,received,seconds,finished),daemon=True)
-        thread.start()
+        connected=threading.Event()
+        thread=threading.Thread(target=respond,args=(listener,received,seconds,finished,connected),daemon=True)
         p=win.launch("packetkite",args=[str(file)])
         try:
             window=win.wait(p)
-            time.sleep(.7)
+            time.sleep(2)
             assert win.dims(window)==(1280,800)
             click(window,103,167)
             click(window,307,246)
             print("Disconnected private WS", win.mem(p)[0])
+            thread.start()
             click(window,300,113)
+            assert connected.wait(10), "No WebSocket upgrade"
             click(window,468,486)
             print("After send private WS",win.mem(p)[0])
             started=time.monotonic()

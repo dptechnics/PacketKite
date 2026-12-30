@@ -1,5 +1,15 @@
 # PacketKite handoff
 
+## Release checks for 4bd0f12
+
+[Evidence and reproduction](measurements/RELEASE_CHECKS.md). Formatting,
+all-target Clippy and locked software release build passed. Software passed
+168 tests and Glow 167 with eight opt-in tests skipped each. The new
+Socket.IO 4.8.1 opt-in test passed separately. Portable replacement and
+MSI payload comparisons passed. Windows UI Automation found no child
+controls. Keep release blocked pending accessibility work, MSI lifecycle,
+signing, physical DPI, screen reader, Postman and other platform checks.
+
 ## Desktop usability review
 
 [Findings, release measurements and captures](measurements/UX_REVIEW.md).

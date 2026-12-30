@@ -1364,3 +1364,44 @@ async fn url_shortcut_and_settings_are_local_edits() {
     assert_eq!(app.tabs[0].draft.params.len(), 1);
     assert!(app.tabs[0].active.is_none());
 }
+
+#[tokio::test]
+async fn scale_transitions_keep_request_controls_visible() {
+    let ctx = Context::default();
+    style::setup(&ctx);
+    let mut app = Desktop::default();
+    choose(&ctx, &mut app, "Settings");
+    for size in [vec2(1280., 800.), vec2(820., 520.)] {
+        let screen = Rect::from_min_size(Pos2::ZERO, size);
+        for scale in [1., 1.25, 1.5, 2., 1.] {
+            let frame = |app: &mut Desktop| {
+                let mut input = RawInput {
+                    screen_rect: Some(screen),
+                    focused: true,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(scale);
+                let mut out = ctx.run_ui(input, |ui| app.draw(ui));
+                out.textures_delta.clear();
+                out
+            };
+            frame(&mut app);
+            let out = frame(&mut app);
+            assert_eq!(out.pixels_per_point, scale);
+            let settings = if size.x < 900. {
+                "Settings  ▼"
+            } else {
+                "Settings"
+            };
+            for label in ["GET", "Send", settings] {
+                assert!(out.shapes.iter().any(|s| matches!(&s.shape, Shape::Text(t)
+                    if t.galley.text().trim() == label && screen.intersect(s.clip_rect).contains_rect(Rect::from_min_size(t.pos,t.galley.size())))),
+                    "{label} clipped at {size:?} scale {scale}");
+            }
+        }
+    }
+}

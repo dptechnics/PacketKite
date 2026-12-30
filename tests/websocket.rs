@@ -555,3 +555,47 @@ fn shared_layout_reuse_detach_and_conflicting_copy() {
             .contains("layouts")
     );
 }
+
+#[tokio::test]
+#[ignore = "requires Node and Socket.IO 4 on NODE_PATH"]
+async fn external_socket_io_peer() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    let mut node = Command::new("node")
+        .arg("tools/socketio_peer.cjs")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(node.stdout.take().unwrap()).lines();
+    let port: u16 = lines.next().unwrap().unwrap().parse().unwrap();
+    let config = Config {
+        protocol: "socket.io".into(),
+        namespace: "/chat".into(),
+        messages: vec![Message {
+            ack: true,
+            attachment: "00 FF".into(),
+            ..message("[]", true, false)
+        }],
+        ..Default::default()
+    };
+    let mut draft = ws::draft();
+    draft.url = format!("ws://127.0.0.1:{port}");
+    let plan = config.handshake(&draft).unwrap().plan().unwrap();
+    let (tx, session) = ws::channel(|_| {});
+    let task = tokio::spawn(session.run(plan, config));
+    let result = tokio::task::spawn_blocking(move || {
+        let status = node.wait().unwrap();
+        (status, lines.next())
+    })
+    .await
+    .unwrap();
+    tx.disconnect();
+    timeout(Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.0.success());
+    assert_eq!(result.1.unwrap().unwrap(), "ok");
+}
