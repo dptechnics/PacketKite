@@ -30,7 +30,8 @@ def inventory(dest):
                encoding="utf-8").stdout
     registry = Path(os.environ.get("CARGO_HOME", Path.home()/".cargo"))/"registry"/"src"
     lines = set()
-    for entry in tree.splitlines():
+    supplemental = set()
+    for entry in sorted(set(line.removesuffix(" (*)") for line in tree.splitlines())):
         package, license_id = entry.removesuffix(" (*)").split("|", 1)
         name, version = package.split()[:2]
         if name == "packetkite":
@@ -43,14 +44,39 @@ def inventory(dest):
             src = next(registry.glob("*/" + folder))
         licenses = sorted(p for p in src.rglob("*") if p.is_file() and
                           (p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT")) or (name=="epaint_default_fonts" and p.suffix==".txt")))
+        if not licenses:
+            # These published crates omit a standalone license. Record which
+            # local text was used and preserve the package metadata separately.
+            manifest = tomllib.loads((src/"Cargo.toml").read_text(encoding="utf-8"))["package"]
+            if license_id in ("MIT OR Apache-2.0", "MIT/Apache-2.0"):
+                origin = ROOT/"vendor/egui_software_backend/LICENSE-APACHE"
+                label = "Apache-2.0 standard text from vendor/egui_software_backend"
+            elif name == "clipboard-win" and license_id == "BSL-1.0":
+                origin = next(registry.glob("*/error-code-3.4.0/LICENSE"))
+                label = "Boost 1.0 standard text from error-code 3.4.0"
+            elif name == "alloc-stdlib" and license_id == "BSD-3-Clause":
+                origin = next(registry.glob("*/alloc-no-stdlib-2.0.4/LICENSE"))
+                sibling = tomllib.loads(origin.with_name("Cargo.toml").read_text(encoding="utf-8"))["package"]
+                if manifest["repository"] != sibling["repository"] or manifest["license"] != sibling["license"]:
+                    raise ValueError("Allocator source mismatch")
+                label = "Shared repository license from alloc-no-stdlib 2.0.4"
+            else:
+                raise ValueError("Review missing license for " + folder)
+            target=dest/"licenses"/folder
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(origin,target/"LICENSE")
+            shutil.copyfile(src/"Cargo.toml",target/"Cargo.toml")
+            (target/"PROVENANCE.txt").write_text(label+"\n",encoding="utf-8")
+            lines.add(f"{name} {version}  {license_id}  (supplemental text, see PROVENANCE.txt)")
+            supplemental.add(folder)
+            continue
         lines.add(f"{name} {version}  {license_id}  ({len(licenses)} files)")
         for file in licenses:
             target = dest/"licenses"/folder/file.relative_to(src)
             target.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(file, target)
     (dest/"INVENTORY.txt").write_text("\n".join(sorted(lines))+"\n", encoding="utf-8")
-    print(len(lines), "dependencies,", sum("(0 files)" in s for s in lines),
-          "need manual license file review")
+    print(len(lines), "dependencies,", len(supplemental), "supplemental license texts for review")
 
 
 def checksums(out):
@@ -71,9 +97,13 @@ def linux(stage, out, arch):
         shutil.copy2(stage/exe, bindir/exe)
     docs = appdir/"usr/share/doc/packetkite"
     shutil.copytree(stage, docs, ignore=shutil.ignore_patterns("packetkite","kite"))
-    desktop = "[Desktop Entry]\nType=Application\nName=PacketKite\nExec=packetkite %f\nIcon=packetkite\nCategories=Development;\n"
+    desktop = "[Desktop Entry]\nType=Application\nName=PacketKite\nExec=packetkite %f\nIcon=packetkite\nCategories=Development;\nMimeType=application/x-packetkite-postman-collection;\n"
+    mime = ('<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">'
+            '<mime-type type="application/x-packetkite-postman-collection">'
+            '<comment>Postman collection</comment><glob pattern="*.postman_collection.json"/>'
+            '</mime-type></mime-info>')
     icon = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><path fill="#008579" d="M4 23 60 4 41 60 29 35z"/><path fill="#fff" d="M29 35 52 12 32 40z"/></svg>'
-    for path, text in [("applications/packetkite.desktop", desktop), ("icons/hicolor/scalable/apps/packetkite.svg", icon)]:
+    for path, text in [("mime/packages/packetkite.xml", mime), ("applications/packetkite.desktop", desktop), ("icons/hicolor/scalable/apps/packetkite.svg", icon)]:
         file = appdir/"usr/share"/path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(text)
@@ -102,6 +132,7 @@ cp -a "{appdir}/usr" "%{{buildroot}}/"
 /usr/bin/packetkite
 /usr/share/doc/packetkite
 /usr/share/applications/packetkite.desktop
+/usr/share/mime/packages/packetkite.xml
 /usr/share/icons/hicolor/scalable/apps/packetkite.svg
 """)
     top = stage.parent/"rpm"
@@ -128,6 +159,11 @@ def mac(stage, out):
         CFBundleIdentifier="dev.packetkite.desktop",CFBundleExecutable="packetkite",
         CFBundleVersion=VERSION,CFBundleShortVersionString=VERSION,CFBundlePackageType="APPL")))
     shutil.copytree(stage, app/"Resources")
+    (volume/"Read Me.txt").write_text(
+        "Drag PacketKite.app to Applications. To enable the kite command for your shell, "
+        "add this line to ~/.zprofile and start a new login shell.\n"
+        'export PATH="$PATH:/Applications/PacketKite.app/Contents/MacOS"\n'
+        "Remove the line when removing PacketKite.\n", encoding="utf-8")
     run("hdiutil","create","-srcfolder",volume,"-format","UDZO",out/(NAME+"-universal.dmg"))
 
 

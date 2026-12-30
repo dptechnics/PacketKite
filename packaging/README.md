@@ -54,3 +54,32 @@ It does not install the application. For an offline source rebuild,
 extract the source ZIP into a fresh directory, enter its top-level
 folder and run `cargo build --offline --release --locked` with the
 toolchain and dependency cache described in the main README.
+
+## Native verification
+
+Use `python -B packaging/check.py target/candidate` in a clean checkout
+with an unused output path. The driver runs formatting, Clippy, both
+renderer suites, default release builds, packaging, checksum and source
+checks, then compiles the extracted archive with cached dependencies.
+Install tests are separate. The Windows verification also checks MSI
+action ordering for downgrade detection, upgrade removal and PATH updates.
+
+The manual workflow in `.github/workflows/native.yml` requires trusted
+disposable self-hosted runners labelled packetkite, plus OS and CPU.
+Each needs the tools in the table, Python available as python, stable
+Rust with rustfmt and Clippy, and a preloaded Cargo cache. Mac runners
+need both Rust targets. Use fresh workspaces. The checkout step accesses
+GitHub. The build driver forces Cargo offline. Artifacts stay on the
+runner. The workflow has no publishing or signing step.
+
+When a crate lacks a standalone license file, inspect PROVENANCE.txt and
+Cargo.toml in its notice folder. Supplemental texts use the declared
+Apache option, the Boost standard text or the allocator project's
+sibling crate license. The driver stops on unrecognized missing licenses.
+Review notices and assets on each target before distribution.
+
+Linux desktop metadata offers the specific *.postman_collection.json
+pattern in Open With. Select a preferred app through desktop settings.
+The package does not set a default handler. Mac images include instructions
+for exposing kite using the user's shell profile. The verification driver
+also needs rpm on Linux x86_64 for the package digest check.

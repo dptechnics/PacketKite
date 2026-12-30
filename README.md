@@ -393,3 +393,39 @@ in offline/ and set KITE_CHECK_EXPORTS=1 for
 `cargo test --locked --test contracts --test websocket -- --nocapture`.
 The checker reads temporary files produced by the real save and export
 paths. It is optional and is never part of the application.
+
+### Reuse a binary layout
+
+In Custom Binary, expand Design record layout, load the gateway or add
+fields, enter a layout name and choose Share on save. Save the collection.
+Other connections can select that name in Collection layouts. Choose
+Detach editable copy before changing a shared definition. Existing named
+messages keep their field values. A copy to a collection with a different
+definition of the same name stops before either file changes.
+
+The timeline keeps up to 1,000 rows per tab within the byte budgets.
+Older, Newer and Latest move between groups of 32 matching rows. Use
+Previous and Next inside a large message to inspect subsequent 4 KiB
+slices. Filtering uses the displayed slices. On Windows, set
+`KITE_SOCKET_SOAK=120` and run `python -B tools/socket_windows.py` for
+a private loopback run with 120,000 extra frames and memory samples.
+
+### Use a contract with multiple choices
+
+Expand Operation details to switch servers, load a media example or
+choose a supported authentication scheme. Loading an example replaces
+the draft body and Content-Type. Server changes retain query rows,
+including disabled ones. Check the URL and credentials before Send.
+A relative server uses the collection variable `base_url`.
+
+If a binding disappears, open the context menu on the unbound row and
+choose Reassign variant. Selecting a target saves the change immediately.
+The target provides the destination and method. The variant keeps its
+name and explicit header, authentication and body overrides. Review these
+before sending to a different origin. Other operations remain usable.
+
+Conversion creates server variables for absolute bases and includes
+examples with numeric response codes. It exports the chosen request
+body and authentication. Alternate request templates, schema validation
+rules, callback execution, and WebSocket connections are outside the
+Postman HTTP mapping. Use the original contract to change those choices.

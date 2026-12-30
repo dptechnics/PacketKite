@@ -56,11 +56,60 @@ enum Output {
     Clipboard(String),
     Saved,
 }
+/// Bounded look-behind and look-ahead for passive highlights at page edges.
+struct Context<T> {
+    data: T,
+    page: Range<usize>,
+}
+impl Context<Vec<u8>> {
+    fn load(r: &Reply, start: usize, len: usize, wide: bool) -> Result<Self, String> {
+        let overlap = (8192 * 4 + 4) * if wide { 2 } else { 1 };
+        let base = start.saturating_sub(overlap);
+        let offset = start - base;
+        let data = r.window(base as u64, offset + len + overlap)?;
+        let end = (offset + len).min(data.len());
+        Ok(Self {
+            data,
+            page: offset.min(end)..end,
+        })
+    }
+    fn decoded(&self, charset: &str, page: &str) -> Context<String> {
+        let wide = charset.starts_with("utf-16");
+        let before = &self.data[..self.page.start];
+        let after = &self.data[self.page.end..];
+        let (mut text, tail) = if wide {
+            let convert = |b: &[u8]| {
+                char::decode_utf16(b.as_chunks::<2>().0.iter().map(|p| {
+                    if charset == "utf-16be" {
+                        u16::from_be_bytes(*p)
+                    } else {
+                        u16::from_le_bytes(*p)
+                    }
+                }))
+                .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                .collect::<String>()
+            };
+            (convert(before), convert(after))
+        } else {
+            (
+                String::from_utf8_lossy(before).into_owned(),
+                String::from_utf8_lossy(after).into_owned(),
+            )
+        };
+        let start = text.len();
+        text.push_str(page);
+        text.push_str(&tail);
+        Context {
+            data: text,
+            page: start..start + page.len(),
+        }
+    }
+}
 enum View {
     Text(String),
-    Raw(raw::Page),
+    Raw(raw::Page, Context<String>),
     Tree(String, Vec<Node>),
-    Hex(Vec<u8>),
+    Hex(Context<Vec<u8>>),
     Inspect(Box<inspect::Inspector>),
     Image(egui::ColorImage),
     Error,
@@ -143,7 +192,7 @@ fn decode(
     let mime = header(r, "content-type").to_ascii_lowercase();
     let encoding = header(r, "content-encoding").to_ascii_lowercase();
     if mode == 3 {
-        return Ok(View::Hex(r.window(base, PAGE)?));
+        return Ok(View::Hex(Context::load(r, base as usize, PAGE, false)?));
     }
     if mode == 2 {
         let mut b = r.window(base, PAGE + 3)?;
@@ -197,11 +246,17 @@ fn decode(
                 start += n;
             }
         }
-        return Ok(View::Raw(raw::Page {
-            text: data::text(&b, charset)?,
-            start,
-            wide: charset.starts_with("utf-16"),
-        }));
+        let text = data::text(&b, charset)?;
+        let context = Context::load(r, start, b.len(), charset.starts_with("utf-16"))?
+            .decoded(charset, &text);
+        return Ok(View::Raw(
+            raw::Page {
+                text,
+                start,
+                wide: charset.starts_with("utf-16"),
+            },
+            context,
+        ));
     }
     let limit = if mode == 4 && !mime.contains("xml") && encoding.is_empty() {
         16 << 20
@@ -774,10 +829,10 @@ impl Viewer {
         let mut formatted = None;
         let mut locate = false;
         match self.view.as_mut() {
-            Some(View::Raw(p)) => {
+            Some(View::Raw(p, context)) => {
                 self.grid.hits = body_ui::visible(
-                    &p.text,
-                    0..p.text.len(),
+                    &context.data,
+                    context.page.clone(),
                     &self.key,
                     self.case,
                     self.word,
@@ -858,7 +913,8 @@ impl Viewer {
                     }
                 }
             }
-            Some(View::Hex(b)) => {
+            Some(View::Hex(context)) => {
+                let b = &context.data;
                 self.grid.hits.clear();
                 if self.search {
                     let key = if self.hex {
@@ -872,11 +928,23 @@ impl Viewer {
                         self.case || self.hex,
                         self.word,
                         |r| Ok(b[r].to_vec()),
-                        |r| self.grid.hits.push(r),
+                        |r| {
+                            let page = &context.page;
+                            if r.start < page.end && r.end > page.start {
+                                self.grid.hits.push(
+                                    r.start.saturating_sub(page.start)
+                                        ..r.end.min(page.end) - page.start,
+                                );
+                            }
+                        },
                     );
                 }
-                self.grid
-                    .window(ui, b, self.base as usize, r.retained() as usize)
+                self.grid.window(
+                    ui,
+                    &b[context.page.clone()],
+                    self.base as usize,
+                    r.retained() as usize,
+                )
             }
             Some(View::Inspect(t)) => selected = t.show(ui),
             Some(View::Tree(s, nodes)) => {
@@ -1156,7 +1224,7 @@ mod tests {
         )
         .await;
         assert_eq!(automatic(&r), 2);
-        assert!(matches!(decode(&r, 2, 0, 0, &stop), Ok(View::Raw(_))));
+        assert!(matches!(decode(&r, 2, 0, 0, &stop), Ok(View::Raw(..))));
     }
     #[tokio::test]
     async fn long_lines_and_binary_windows() {
@@ -1170,7 +1238,7 @@ mod tests {
         ] {
             let r = fetch(data, mime).await;
             assert_eq!(automatic(&r), 2);
-            let View::Raw(t) = decode(&r, 2, 1 << 20, 0, &stop).unwrap() else {
+            let View::Raw(t, _) = decode(&r, 2, 1 << 20, 0, &stop).unwrap() else {
                 panic!()
             };
             assert_eq!(t.text.len(), PAGE);
@@ -1178,7 +1246,7 @@ mod tests {
             let View::Hex(bytes) = decode(&r, 3, 1 << 20, 0, &stop).unwrap() else {
                 panic!()
             };
-            assert_eq!(bytes, t.text.as_bytes())
+            assert_eq!(&bytes.data[bytes.page], t.text.as_bytes())
         }
     }
     #[tokio::test]
@@ -1201,12 +1269,17 @@ mod tests {
                 (text.as_bytes().to_vec(), "Content-Type: text/plain")
             };
             let r = fetch(bytes, header).await;
-            let View::Raw(a) = decode(&r, 2, 0, 0, &stop).unwrap() else {
+            let View::Raw(a, left) = decode(&r, 2, 0, 0, &stop).unwrap() else {
                 panic!()
             };
-            let View::Raw(b) = decode(&r, 2, PAGE as u64, 0, &stop).unwrap() else {
+            let View::Raw(b, right) = decode(&r, 2, PAGE as u64, 0, &stop).unwrap() else {
                 panic!()
             };
+            for window in [left, right] {
+                let hits =
+                    body_ui::visible(&window.data, window.page, "😀\r\ne", true, false, true);
+                assert_eq!(hits.len(), 1);
+            }
             assert_eq!(a.text + &b.text, text);
         }
     }

@@ -41,15 +41,46 @@ def verify(out, revision):
             require(z.testzip() is None, "Damaged portable ZIP")
             for name in ("packetkite.exe","kite.exe","LICENSE","THIRD_PARTY_NOTICES.md","Cargo.lock","INVENTORY.txt"):
                 require(z.getinfo(base+name).file_size>0, name)
-            print("Inventory", len(z.read(base+"INVENTORY.txt").splitlines()), "entries")
+            inventory=z.read(base+"INVENTORY.txt").decode("utf-8").splitlines()
+            directories={p.split("/")[2] for p in z.namelist() if p.startswith(base+"licenses/")}
+            for line in inventory:
+                name,version=line.split()[:2]
+                folder=name+"-"+version.removeprefix("v")
+                require(folder in directories, "No notices for "+folder)
+                if "supplemental text" in line:
+                    for part in ("PROVENANCE.txt","LICENSE","Cargo.toml"):
+                        require(z.getinfo(base+"licenses/"+folder+"/"+part).file_size>0, folder)
+            print("Inventory",len(inventory),"entries with notice files")
         for msi in out.glob("*.msi"):
             import msilib
             db=msilib.OpenDatabase(str(msi.resolve()),msilib.MSIDBOPEN_READONLY)
+            view=db.OpenView("SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`")
+            view.Execute(None)
+            order={row.GetString(1):row.GetInteger(2) for row in iter(view.Fetch,None)}
+            require(order["FindRelatedProducts"] < order["LaunchConditions"], "Downgrade detection")
+            require(order["InstallValidate"] < order["RemoveExistingProducts"] < order["InstallInitialize"], "Upgrade ordering")
+            require(order["RemoveEnvironmentStrings"] < order["WriteEnvironmentStrings"], "PATH ordering")
             for table,minimum in {"Environment":1,"Media":1,"Component":8,"File":8,
                                   "FeatureComponents":8,"InstallExecuteSequence":20}.items():
                 view=db.OpenView("SELECT * FROM "+chr(96)+table+chr(96))
                 view.Execute(None)
                 require(sum(1 for _ in iter(view.Fetch,None))>=minimum, table)
+    elif sys.platform=="darwin":
+        subprocess.run(["hdiutil","verify",next(out.glob("*-universal.dmg"))],check=True)
+    elif sys.platform.startswith("linux"):
+        import platform
+        listing=subprocess.check_output(["dpkg-deb","--contents",next(out.glob("*.deb"))],text=True)
+        for file in ("usr/bin/kite","usr/bin/packetkite","mime/packages/packetkite.xml","INVENTORY.txt"):
+            require(file in listing,file)
+        if platform.machine()=="aarch64":
+            import tarfile
+            with tarfile.open(next(out.glob("*.tar.gz"))) as archive:
+                for file in ("kite","packetkite","LICENSE","INVENTORY.txt"):
+                    require(archive.getmember(base+file).isfile(),file)
+        else:
+            subprocess.run(["rpm","-K","--nosignature",next(out.glob("*.rpm"))],check=True)
+            with next(out.glob("*.AppImage")).open("rb") as stream:
+                require(stream.read(4)==b"\x7fELF","Invalid AppImage")
     print("Verified", len(records), "checksums and", len(files), "tracked source files")
 
 

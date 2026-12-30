@@ -738,3 +738,27 @@ Mozilla trust roots, no client identity, a five-second timeout and a
 AWS-LC verifies Ed25519 before parsing release data. Signed HTTPS URLs
 are available to copy only on explicit action. No installer is fetched.
 See packaging/README.md for the deployment contract and rotation process.
+
+## Collection projections and bounded views
+
+A WebSocket connection can store a layout inline or reference a name in
+the collection's `packetkite.layouts` map. The mixed adapter expands
+references under a 32 MiB expansion budget. On save it collects definitions
+before writing connection references. Copying a subtree carries definitions
+with it. Conflicting definitions stop staging. The UI detaches a private
+copy before mutation. The timeline paints at most 32 events with reusable
+widget slots. Each row owns its byte page. Navigation anchors use monotonic
+event IDs and do not keep evicted messages alive.
+
+OpenAPI alternatives are transient template metadata. Operations use
+precedence by operation, path and root. Encoding occurs before joining
+parameter components. Variable expansion escapes URL and cookie parameter
+data at dispatch. The extension stores changes against each template.
+Unbound overrides are kept inside a blocked placeholder during projection.
+Reassignment materializes the destination template on the structure worker
+and clears prior response identity. Export reconstructs server variables,
+selected requests and response examples without changing the source.
+
+The response worker retains bounded context around the visible 16 KiB
+window for highlighting. Byte offsets for selection and copying stay
+relative to the original source. UTF-16 context uses complete code units.

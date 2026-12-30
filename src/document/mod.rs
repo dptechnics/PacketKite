@@ -22,6 +22,8 @@ pub enum Item {
     Request(usize),
 }
 pub struct Entry {
+    pub choices: Option<Box<openapi::choices::Choices>>,
+    pub orphan: bool,
     pub documentation: Option<String>,
     pub required_body: bool,
     id: Option<String>,
@@ -72,6 +74,7 @@ pub struct Document {
     pub name: String,
     pub tree: Vec<Item>,
     pub entries: Vec<Entry>,
+    pub layouts: BTreeMap<String, Vec<crate::ws::layout::Field>>,
     pub profile: profile::Profile,
     contract: Option<openapi::Contract>,
     original: Option<String>,
@@ -265,6 +268,8 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
         }
     }
     Entry {
+        choices: openapi::choices::Choices::read(req),
+        orphan: false,
         documentation: req.string("description"),
         required_body: req.get("x-required-body").is_some(),
         id: None,
@@ -302,6 +307,7 @@ fn walk(
         if let Some(req) = child.get("request") {
             tree.push(Item::Request(entries.len()));
             let mut value = entry(name, req, policy.inherit(child));
+            value.orphan = child.get("x-orphan").is_some();
             if let Some(error) = req.string("x-blocked") {
                 value.blocked = Some(error)
             }
@@ -408,6 +414,13 @@ impl Document {
                 .to_string_lossy()
                 .into()
         });
+        let layouts = root
+            .get("packetkite")
+            .and_then(|v| v.get("layouts"))
+            .map(|v| serde_json::from_str(v.raw))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
         let mut entries = vec![];
         let profile = profile::Profile::read(&root, &name);
         let tree = walk(&mut vec![], &root, Policy::default(), &mut entries)?;
@@ -422,6 +435,7 @@ impl Document {
             tree,
             profile,
             entries,
+            layouts,
             source,
             original: physical.or(original),
             contract,
@@ -475,6 +489,9 @@ impl Document {
         }
         for (&id, draft) in edits.iter() {
             let e = self.entries.get(id).ok_or("Invalid request index")?;
+            if e.orphan && draft != &e.draft {
+                return Err("Reassign this operation before editing".into());
+            }
             if draft.socket.is_some() || e.draft.socket.is_some() {
                 if draft != &e.draft {
                     let raw = &self.source[e.request.clone()];
@@ -696,6 +713,9 @@ impl Document {
                     .map_err(|e| e.to_string())?
                     .as_bytes(),
             )?;
+        }
+        if doc.is_openapi() {
+            output = openapi::choices::export(&output)?;
         }
         stage("collection.json".into(), output.as_bytes())?;
         for (f, path) in staged {

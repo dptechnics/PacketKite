@@ -1,6 +1,8 @@
 //! OpenAPI 3 adapter. The editor sees a projected collection while only
 //! differences and layout are persisted in the owned root extension.
+pub(super) mod choices;
 mod operation;
+mod parameters;
 mod source;
 use super::*;
 use serde_json::{Value as V, json};
@@ -22,13 +24,22 @@ fn bind(rows: &mut V, base: &BTreeMap<String, V>, save: bool, budget: &mut usize
             bind(&mut row["item"], base, save, budget)?;
             continue;
         }
+        if save && let Some(original) = row.get("x-orphan") {
+            *row = original.clone();
+            continue;
+        }
         let Some(key) = row["x-operation"].as_str() else {
             continue;
         };
         let Some(template) = base.get(key).filter(|v| v["x-id"] == row["x-id"]) else {
-            return Err(format!(
-                "Missing or changed operation {key}. Reassign the saved variant before sending."
-            ));
+            if save {
+                return Err("Invalid operation binding".into());
+            }
+            let warning = format!(
+                "Missing or ambiguous operation {key}. Right-click to reassign this variant."
+            );
+            *row = json!({"name":format!("{} (unbound)",row["name"].as_str().unwrap_or(key)),"x-orphan":row,"request":{"method":"GET","url":"","x-blocked":warning}});
+            continue;
         };
         if save {
             let req = row["request"].as_object_mut().ok_or("Invalid operation")?;
@@ -115,6 +126,18 @@ impl Contract {
                 folders.entry(tag.into()).or_default().push(row);
             }
         }
+        // Duplicate IDs are unsuitable as stable keys. Bind new rows by route.
+        let mut ids = BTreeMap::<String, usize>::new();
+        for row in base.values() {
+            if let Some(id) = row["x-id"].as_str() {
+                *ids.entry(id.to_owned()).or_default() += 1
+            }
+        }
+        for r in base.values_mut().chain(folders.values_mut().flatten()) {
+            if r["x-id"].as_str().is_some_and(|id| ids[id] > 1) {
+                r["x-id"] = V::Null
+            }
+        }
         let mut root = json!({"info":{"name":title,"schema":"https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},"item":[]});
         for (tag, rows) in folders {
             list(&mut root["item"])?.push(json!({"name":tag,"item":rows}));
@@ -137,6 +160,9 @@ impl Contract {
                 s["position"] = (root["item"].as_array().map_or(0, Vec::len) + i).into()
             }
             root["packetkite"] = json!({"version":1,"askOnUse":ask,"websockets":sockets});
+            if let Some(v) = ext.get("layouts") {
+                root["packetkite"]["layouts"] = v.clone()
+            }
             let auth = &ext["authentication"];
             if auth["type"] == "bearer" {
                 root["auth"] =
@@ -144,34 +170,38 @@ impl Contract {
             } else if auth.is_object() {
                 root["auth"] = auth.clone()
             }
-            for saved in ext["requests"].as_array().into_iter().flatten() {
-                let mut matches = base.values().filter(|r| {
-                    saved["operationId"].is_string() && r["x-id"] == saved["operationId"]
-                });
-                if let Some(row) = matches.next()
-                    && matches.next().is_none()
-                {
-                    let mut variant = row.clone();
-                    if let Some(name) = saved.get("name") {
-                        variant["name"] = name.clone()
-                    }
-                    if let Some(overrides) = saved["overrides"].as_object() {
-                        for (k, v) in overrides {
-                            variant["request"][k] = v.clone()
+            if ext.get("workspace").is_none() {
+                for saved in ext["requests"].as_array().into_iter().flatten() {
+                    let mut matches = base.values().filter(|r| {
+                        saved["operationId"].is_string() && r["x-id"] == saved["operationId"]
+                    });
+                    if let Some(row) = matches.next()
+                        && matches.next().is_none()
+                    {
+                        let mut variant = row.clone();
+                        if let Some(name) = saved.get("name") {
+                            variant["name"] = name.clone()
                         }
-                    }
-                    remaining = remaining
-                        .checked_sub(variant.to_string().len())
-                        .ok_or("Expanded variants exceed 32 MiB")?;
-                    let at = list(&mut root["item"])?.len();
-                    list(&mut root["item"])?.push(variant);
-                    if let Some(sockets) = root["packetkite"]["websockets"].as_array_mut() {
-                        for (i, v) in sockets.iter_mut().enumerate() {
-                            v["position"] = (at + i + 1).into()
+                        if let Some(overrides) = saved["overrides"].as_object() {
+                            for (k, v) in overrides {
+                                variant["request"][k] = v.clone()
+                            }
                         }
+                        remaining = remaining
+                            .checked_sub(variant.to_string().len())
+                            .ok_or("Expanded variants exceed 32 MiB")?;
+                        let at = list(&mut root["item"])?.len();
+                        list(&mut root["item"])?.push(variant);
+                        if let Some(sockets) = root["packetkite"]["websockets"].as_array_mut() {
+                            for (i, v) in sockets.iter_mut().enumerate() {
+                                v["position"] = (at + i + 1).into()
+                            }
+                        }
+                    } else {
+                        warnings.push("Missing or ambiguous operationId".into());
+                        let orphan = json!({"name":saved["name"],"x-operation":format!("unresolved {}",saved["operationId"]),"x-id":saved["operationId"],"request":saved.get("overrides").cloned().unwrap_or_else(||json!({}))});
+                        list(&mut root["item"])?.push(json!({"name":format!("{} (unbound)",saved["name"].as_str().unwrap_or("Variant")),"x-orphan":orphan,"request":{"method":"GET","url":"","x-blocked":"Missing operation. Right-click to reassign."}}))
                     }
-                } else {
-                    warnings.push("Missing or ambiguous operationId".into())
                 }
             }
             if let Some(workspace) = ext.get("workspace") {
@@ -182,6 +212,9 @@ impl Contract {
                 if let Err(e) = bind(&mut saved["item"], &base, false, &mut (MAX_SOURCE as usize)) {
                     warnings.push(format!("Workspace unavailable · {e}"));
                 } else {
+                    if saved["item"].to_string().contains("\"x-orphan\"") {
+                        warnings.push("Missing or ambiguous operation. Reassign unbound entries from the sidebar.".into())
+                    }
                     let keys = saved["known"]
                         .as_array()
                         .ok_or("Missing operation index")?
@@ -228,6 +261,35 @@ impl Contract {
     }
 }
 impl Document {
+    /// Only offer targets that can be dispatched and bound unambiguously.
+    pub fn targets(&self) -> impl Iterator<Item = &str> {
+        self.contract.iter().flat_map(|c| {
+            c.base
+                .iter()
+                .filter(|(_, r)| r["request"].get("x-blocked").is_none())
+                .map(|(key, _)| key.as_str())
+        })
+    }
+    pub(super) fn reassign(&self, raw: &str, key: &str) -> Result<String> {
+        let c = self.contract.as_ref().ok_or("Expected contract")?;
+        let mut row = c
+            .base
+            .get(key)
+            .filter(|r| r["request"].get("x-blocked").is_none())
+            .ok_or("Missing target")?
+            .clone();
+        let old: V = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let original = old.get("x-orphan").ok_or("Select an unbound operation")?;
+        if original["name"].is_string() {
+            row["name"] = original["name"].clone()
+        }
+        for (k, v) in original["request"].as_object().ok_or("Invalid overrides")? {
+            if matches!(k.as_str(), "header" | "body" | "auth") {
+                row["request"][k] = v.clone()
+            }
+        }
+        Ok(row.to_string())
+    }
     pub fn is_openapi(&self) -> bool {
         self.contract.is_some()
     }

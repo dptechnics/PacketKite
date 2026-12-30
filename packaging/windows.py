@@ -22,7 +22,7 @@ def build(stage, output, version):
         ("{A7554687-BD83-42E8-A808-82656091CC00}",None,version,None,512,None,"OLDVERSION"),
         ("{A7554687-BD83-42E8-A808-82656091CC00}",version,None,None,2,None,"LATER")])
     m.add_data(db,"LaunchCondition",[("NOT LATER","A newer PacketKite version is installed.")])
-    m.add_data(db,"InstallExecuteSequence",[(action,cond,1450 if action=="RemoveExistingProducts" else index)
+    m.add_data(db,"InstallExecuteSequence",[(action,cond,{"FindRelatedProducts":50,"RemoveExistingProducts":1450}.get(action,index))
         for action,cond,index in sequence.InstallExecuteSequence if action in {
         "FindRelatedProducts","LaunchConditions","CostInitialize","FileCost","CostFinalize",
         "InstallValidate","RemoveExistingProducts","InstallInitialize","ProcessComponents",

@@ -7,6 +7,7 @@ pub type Address = Vec<usize>;
 /// Insert appends a folder when its draft is absent. Transfer uses pre-drop positions.
 #[derive(Clone, Debug)]
 pub enum Change {
+    Reassign(Address, String),
     Rename(Address, String),
     Insert(Address, String, Option<Draft>),
     Delete(Address),
@@ -166,6 +167,13 @@ fn prepare(src: &Snapshot, dst: Option<&Snapshot>, op: &Change) -> Result<Vec<Re
     let mut order = src.order();
     let mut result = vec![];
     match op {
+        Change::Reassign(path, key) => {
+            let root = Node::parse(&text)?;
+            let node = object(&root, path)?;
+            let replaced = src.0.reassign(node.raw, key)?;
+            order[offset(&root, path)?] = None;
+            text.replace_range(node.span.clone(), &replaced);
+        }
         Change::Rename(path, name) => {
             if name.trim().is_empty() {
                 return Err("Enter a name".into());
@@ -206,26 +214,38 @@ fn prepare(src: &Snapshot, dst: Option<&Snapshot>, op: &Change) -> Result<Vec<Re
             let root = Node::parse(&text)?;
             let node = object(&root, from)?;
             let mut raw = text[node.span.clone()].to_owned();
-            if let Some(target) = dst
-                && src.0.is_openapi()
-            {
+            if dst.is_some() && src.0.is_openapi() {
                 if !copy {
                     return Err("Copy operations out of the contract instead of moving them".into());
                 }
-                if target.0.is_openapi() {
-                    fn detach(v: &mut serde_json::Value) {
+                {
+                    fn detach(v: &mut serde_json::Value) -> Result<()> {
+                        if v.get("x-orphan").is_some() || v["request"].get("x-blocked").is_some() {
+                            return Err("Reassign or resolve the operation before copying".into());
+                        }
+                        if v.get("x-operation").is_some()
+                            && let Some(req) = v["request"].as_object_mut()
+                        {
+                            for key in ["x-servers", "x-route", "x-bodies", "x-security"] {
+                                req.remove(key);
+                            }
+                            if let Some(examples) = req.remove("x-responses") {
+                                v["response"] = examples
+                            }
+                        }
                         if let Some(o) = v.as_object_mut() {
                             o.remove("x-operation");
                             o.remove("x-id");
                         }
                         if let Some(rows) = v.get_mut("item").and_then(|v| v.as_array_mut()) {
                             for row in rows {
-                                detach(row)
+                                detach(row)?
                             }
                         }
+                        Ok(())
                     }
                     let mut item = serde_json::from_str(&raw).map_err(err)?;
-                    detach(&mut item);
+                    detach(&mut item)?;
                     raw = item.to_string();
                 }
             }

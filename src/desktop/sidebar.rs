@@ -839,7 +839,19 @@ fn tree(
             org.selected = Some((path.clone(), row.at.clone(), row.name(file).into()));
         }
         response.context_menu(|ui| {
-            if file.doc.is_openapi()
+            if file.doc.is_openapi() && row.request().is_some_and(|id|file.doc.entries[id].orphan){
+                ui.menu_button("Reassign variant",|ui|{
+                    ui.label("Use target URL and method. Keep saved headers, auth and body. Review before sending.");
+                    ScrollArea::vertical().max_height(280.).show(ui,|ui|{
+                        for key in file.doc.targets(){
+                            if ui.button(key).clicked(){
+                                clicked=Some(Action::Change(Work::Edit(path.clone(),None,Change::Reassign(row.at.clone(),key.into()))));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+            } else if file.doc.is_openapi()
                 && row.request().is_some()
                 && let Some((&index, parent)) = row.at.split_last()
                 && ui.button("Duplicate as variant").clicked()

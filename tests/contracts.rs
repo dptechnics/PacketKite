@@ -209,3 +209,124 @@ async fn prompted_values_are_data_not_separators() {
     send.await.unwrap().unwrap();
     assert_eq!(fs::read_to_string(path).unwrap(), v.to_string());
 }
+
+#[test]
+fn operation_choices_survive_save_and_convert_examples() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spec.json");
+    let contract = json!({
+        "openapi":"3.1.0","info":{"title":"Examples"},
+        "servers":[{"url":"https://one.invalid/v1"},{"url":"https://two.invalid/v2"}],
+        "components":{"securitySchemes":{"token":{"type":"http","scheme":"bearer"}}},
+        "paths":{"/items/{id}":{"post":{
+          "security":[{},{"token":[]}],
+          "parameters":[
+          {"name":"id","in":"path","style":"matrix","explode":true,"example":["a/b","x"]},
+          {"name":"color","in":"query","required":true,"example":["a,b","c"],"explode":false},
+          {"name":"filter","in":"query","required":true,"style":"deepObject","explode":true,"example":{"x":"a b"}},
+          {"name":"extra","in":"query","example":"disabled"},
+          {"name":"X-Map","in":"header","required":true,"explode":true,"example":{"role":"user","id":9}}],
+          "requestBody":{"required":true,"content":{"application/json":{"example":{"a":1}},"text/plain":{"examples":{"alt":{"value":"hello"}}}}},
+          "responses":{"200":{"description":"OK","content":{"application/json":{"examples":{"answer":{"value":{"ok":true}}}}}}}
+        }}}
+    });
+    fs::write(&path, contract.to_string()).unwrap();
+    let doc = Document::open(&path).unwrap();
+    assert_eq!(doc.diagnostics(), "");
+    let entry = &doc.entries[0];
+    let mut d = entry.draft.clone();
+    let c = entry.choices.as_ref().unwrap();
+    c.server(&mut d, &c.servers[1]);
+    c.body(&mut d, 1);
+    d.auth = Some(Box::new(c.security[1].1.clone()));
+    assert_eq!(
+        d.url,
+        "https://two.invalid/v2/items/;id=a%2Fb;id=x?color=a%2Cb,c&filter%5Bx%5D=a%20b"
+    );
+    assert!(d.params.iter().any(|r| r.disabled));
+    assert!(
+        d.headers
+            .iter()
+            .any(|h| h.value == "id=9,role=user" || h.value == "role=user,id=9")
+    );
+    let saved = doc.save(&Edits::from([(0, d.clone())])).unwrap().unwrap();
+    let next = &saved.entries[0].draft;
+    assert_eq!(next.url, d.url);
+    assert_eq!(next.auth, d.auth);
+    assert_eq!(next.body.as_ref().unwrap().open().unwrap().text, "hello");
+    let out = tempfile::tempdir().unwrap();
+    saved.export_postman(&Edits::new(), out.path()).unwrap();
+    if std::env::var_os("KITE_CHECK_EXPORTS").is_some() {
+        assert!(
+            std::process::Command::new("python")
+                .args(["-B", "offline/check_postman.py"])
+                .arg(out.path().join("collection.json"))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let export = fs::read_to_string(out.path().join("collection.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&export).unwrap();
+    assert_eq!(json["item"][0]["item"][0]["response"][0]["code"], 200);
+    assert!(!export.contains("x-bodies"));
+    assert_eq!(json["variable"][1]["value"], "https://two.invalid/v2");
+    let converted = Document::open(&out.path().join("collection.json")).unwrap();
+    assert!(!converted.entries[0].inconsistent);
+    assert!(
+        converted.entries[0]
+            .draft
+            .url
+            .starts_with("{{server_2}}/items/")
+    );
+}
+#[test]
+fn reassign_missing_operation_preserves_sibling_and_resets_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("contract.json");
+    let spec = json!({"openapi":"3.1.0","info":{"title":"Recovery"},"paths":{"/new":{"get":{}}},"x-packetkite":{"version":1,"requests":[{"name":"mine","operationId":"gone","overrides":{"url":"https://old.invalid","header":[{"key":"X-Var","value":"{{key}}"}]}}]}});
+    fs::write(&path, spec.to_string()).unwrap();
+    let doc = Document::open(&path).unwrap();
+    assert!(doc.entries[1].orphan && doc.entries[1].blocked.is_some());
+    let saved = structure::commit(
+        &Snapshot(Arc::new(doc), Edits::new()),
+        None,
+        &Change::Reassign(vec![1], "GET /new".into()),
+    )
+    .unwrap()
+    .remove(0)
+    .doc;
+    assert!(saved.entries[0].draft.headers.is_empty());
+    assert_eq!(saved.entries[1].draft.headers[0].value, "{{key}}");
+    assert_eq!(saved.entries[1].draft.url, "{{base_url}}/new");
+    assert!(saved.diagnostics().is_empty());
+}
+
+#[test]
+fn parameter_style_matrix_and_operation_isolation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("styles.json");
+    let spec = json!({
+        "openapi":"3.1.0","info":{"title":"Parameters"},
+        "paths":{
+            "/demo/{label}":{"get":{"parameters":[
+                {"in":"path","name":"label","style":"label","example":["a/b","c?d"],"explode":true},
+                {"in":"query","name":"ids","style":"pipeDelimited","example":["a|b","c"],"required":true},
+                {"in":"query","name":"spaces","style":"spaceDelimited","example":["a","b"],"required":true},
+                {"in":"cookie","name":"profile","example":{"mode":"a;b"},"required":true},
+                {"in":"query","name":"json","content":{"application/json":{"example":{"k":1}}},"required":true}
+            ]}},
+            "/unavailable":{"get":{"parameters":[{"in":"query","name":"bad","style":"matrix"}]}}
+        }
+    });
+    fs::write(&path, spec.to_string()).unwrap();
+    let doc = Document::open(&path).unwrap();
+    let d = &doc.entries[0].draft;
+    assert_eq!(
+        d.url,
+        "{{base_url}}/demo/.a%2Fb.c%3Fd?ids=a%7Cb%7Cc&json=%7B%22k%22%3A1%7D&spaces=a%20b"
+    );
+    assert_eq!(d.headers[0].value, "mode=a%3Bb");
+    assert!(doc.entries[0].blocked.is_none());
+    assert!(doc.entries[1].blocked.is_some());
+}

@@ -1,0 +1,25 @@
+name: Private native verification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: Windows, arch: X64 }
+          - { os: Linux, arch: X64 }
+          - { os: Linux, arch: ARM64 }
+          - { os: macOS, arch: X64 }
+          - { os: macOS, arch: ARM64 }
+    runs-on: [self-hosted, packetkite, "${{ matrix.os }}", "${{ matrix.arch }}"]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          clean: false
+      - name: Validate, package and rebuild from source
+        run: python -B packaging/check.py target/private-${{ github.run_id }}-${{ github.run_attempt }}

@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 from pathlib import Path
 import socket
 import threading
@@ -24,7 +25,7 @@ def read_frame(stream, opcode):
     return bytes(b ^ mask[i%4] for i,b in enumerate(stream.read(head[1]-128)))
 
 
-def respond(listener,received):
+def respond(listener,received,seconds,finished):
     with listener.accept()[0] as peer:
         peer.settimeout(8)
         f = peer.makefile("rb")
@@ -42,6 +43,13 @@ def respond(listener,received):
         received.append(data)
         peer.sendall(b"\x82\x13"+data+b"\x89\x01?")
         assert read_frame(f,10)==b"?"
+        for i in range(seconds*10):
+            # One hundred messages per tick, then a ping barrier so the
+            # producer cannot run unboundedly ahead of the application.
+            peer.sendall((b"\x82\x13"+data)*100+b"\x89\x01!")
+            assert read_frame(f,10)==b"!"
+            time.sleep(.1)
+        finished.set()
         received.append(read_frame(f,8))
         peer.sendall(b"\x88\x02\x03\xe8")
 
@@ -58,7 +66,10 @@ def main():
         original=json.dumps(doc).encode()
         file.write_bytes(original)
         received=[]
-        thread=threading.Thread(target=respond,args=(listener,received),daemon=True)
+        seconds=int(os.environ.get("KITE_SOCKET_SOAK","0"))
+        assert 0<=seconds<=3600
+        finished=threading.Event()
+        thread=threading.Thread(target=respond,args=(listener,received,seconds,finished),daemon=True)
         thread.start()
         p=win.launch("packetkite",args=[str(file)])
         try:
@@ -71,6 +82,11 @@ def main():
             click(window,300,113)
             click(window,468,486)
             print("After send private WS",win.mem(p)[0])
+            started=time.monotonic()
+            while not finished.wait(10):
+                assert thread.is_alive() and time.monotonic()-started < seconds*3+12
+                print("Soak",round(time.monotonic()-started,1),*win.mem(p),flush=True)
+            print("Verified",seconds*1000,"additional frames",*win.mem(p))
             click(window,300,113)
             thread.join(3)
             assert len(received)==2 and received[1]==b"\x03\xe8",len(received)

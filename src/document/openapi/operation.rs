@@ -100,35 +100,50 @@ impl Resolver {
         item: &V,
         op: &V,
     ) -> Result<V> {
-        let server = [op, item, root]
+        let servers = [op, item, root]
             .into_iter()
-            .find_map(|v| v.get("servers").and_then(|v| v.get(0)));
-        let mut base = server
-            .and_then(|v| v["url"].as_str())
-            .unwrap_or("")
-            .to_string();
-        if let Some(vars) = server.and_then(|s| s["variables"].as_object()) {
-            for (name, var) in vars {
-                let token = format!("{{{name}}}");
-                if base.len().saturating_add(
-                    base.matches(&token)
-                        .count()
-                        .saturating_mul(var["default"].as_str().unwrap_or("").len()),
-                ) > 65536
-                {
-                    return Err("Server URL too long".into());
+            .find_map(|v| v["servers"].as_array().filter(|a| !a.is_empty()));
+        let mut bases = vec![];
+        let mut budget = 1usize << 20;
+        for server in servers
+            .into_iter()
+            .flatten()
+            .map(Some)
+            .chain(servers.is_none().then_some(None))
+        {
+            let mut base = server
+                .and_then(|v| v["url"].as_str())
+                .unwrap_or("")
+                .to_string();
+            if let Some(vars) = server.and_then(|s| s["variables"].as_object()) {
+                for (name, var) in vars {
+                    let token = format!("{{{name}}}");
+                    if base.len().saturating_add(
+                        base.matches(&token)
+                            .count()
+                            .saturating_mul(var["default"].as_str().unwrap_or("").len()),
+                    ) > 65536
+                    {
+                        return Err("Server URL too long".into());
+                    }
+                    base = base.replace(
+                        &format!("{{{name}}}"),
+                        var["default"]
+                            .as_str()
+                            .ok_or("Server variable needs a default")?,
+                    )
                 }
-                base = base.replace(
-                    &format!("{{{name}}}"),
-                    var["default"]
-                        .as_str()
-                        .ok_or("Server variable needs a default")?,
-                )
             }
+            if !base.starts_with("http://") && !base.starts_with("https://") {
+                base = format!("{{{{base_url}}}}/{}", base.trim_start_matches('/'))
+            }
+
+            budget = budget
+                .checked_sub(base.len() + 1)
+                .ok_or("Server budget exceeded")?;
+            bases.push(base.trim_end_matches('/').to_owned());
         }
-        if !base.starts_with("http://") && !base.starts_with("https://") {
-            base = format!("{{{{base_url}}}}{base}")
-        }
+        let base = &bases[0];
         let mut url = format!("{}{}", base.trim_end_matches('/'), route);
         let mut headers = vec![];
         let mut params = BTreeMap::new();
@@ -150,6 +165,31 @@ impl Resolver {
                     .as_str()
                     .ok_or("Missing parameter name")?
                     .to_owned();
+                if let Some(content) = p.get("content") {
+                    let map = content
+                        .as_object()
+                        .filter(|v| v.len() == 1)
+                        .ok_or("Expected one parameter media type")?;
+                    let (media, fields) = map.iter().next().ok_or("Empty parameter content")?;
+                    if !media.contains("json") && !media.starts_with("text/") {
+                        return Err(format!("Unsupported parameter content {media}"));
+                    }
+                    let example = fields
+                        .get("example")
+                        .or_else(|| {
+                            fields["examples"]
+                                .as_object()?
+                                .values()
+                                .find_map(|v| v.get("value"))
+                        })
+                        .or_else(|| fields["schema"].get("example"))
+                        .or_else(|| fields["schema"].get("default"))
+                        .map(|v| body_text(media, v));
+                    docs.push(format!("Parameter {name} · {media}"));
+                    if let Some(text) = example {
+                        p["example"] = text.into()
+                    }
+                }
                 let location = p["in"]
                     .as_str()
                     .ok_or("Missing parameter location")?
@@ -162,57 +202,36 @@ impl Resolver {
         }
         for ((location, name), p) in params {
             let required = p["required"] == true || location == "path";
-            let style = if matches!(location.as_str(), "query" | "cookie") {
-                "form"
-            } else {
-                "simple"
-            };
-            if p["style"].as_str().is_some_and(|s| s != style) || p["allowReserved"] == true {
-                return Err(format!("Unsupported serialization for {name}"));
-            }
             let schema = &p["schema"];
-            let example = [&p["example"], &schema["example"], &schema["default"]]
-                .into_iter()
-                .find(|v| !v.is_null());
-            let scalar = |v: &V| -> Result<String> {
-                if v.is_object() || v.is_array() {
-                    Err("Unsupported object parameter".into())
-                } else {
-                    Ok(v.as_str().map_or_else(|| v.to_string(), str::to_owned))
-                }
-            };
-            let mut values = match example {
-                Some(V::Array(a)) => a.iter().map(scalar).collect::<Result<Vec<_>>>()?,
-                Some(v) => vec![scalar(v)?],
-                None => vec![if required {
-                    format!("{{{{{name}}}}}")
-                } else {
-                    String::new()
-                }],
-            };
-            if !p["explode"].as_bool().unwrap_or(style == "form") {
-                values = vec![values.join(",")]
-            }
+            let named = p["examples"]
+                .as_object()
+                .and_then(|v| v.values().find_map(|v| v.get("value")));
+            let fallback = V::String(if required {
+                format!("{{{{{name}}}}}")
+            } else {
+                String::new()
+            });
+            let value = p
+                .get("example")
+                .or(named)
+                .or_else(|| schema.get("example"))
+                .or_else(|| schema.get("default"))
+                .unwrap_or(&fallback);
+
+            let values =
+                super::parameters::serialize(&p, &name, &location, value, &mut encoded_params)?;
             docs.push(format!(
-                "{location} {name} · {} · {} · choices {} · {}",
+                "{location} {name} · {} · example {value} · default {} · choices {} · {}",
                 if required { "required" } else { "optional" },
-                values.join(", "),
+                schema["default"],
                 schema["enum"],
                 p["description"].as_str().unwrap_or("")
             ));
-            for value in values {
-                if matches!(location.as_str(), "path" | "query")
-                    && let Some(var) = value.strip_prefix("{{").and_then(|v| v.strip_suffix("}}"))
-                {
-                    if var == "base_url" {
-                        return Err("Use a distinct parameter name from base_url".into());
-                    }
-                    encoded_params.insert(var.to_owned());
-                }
+            for (key, value) in values {
                 match location.as_str() {
                     "path" => {
                         let token = format!("{{{name}}}");
-                        let encoded = encode(&value);
+                        let encoded = value;
                         if url.len().saturating_add(
                             url.matches(&token).count().saturating_mul(encoded.len()),
                         ) > 65536
@@ -221,15 +240,11 @@ impl Resolver {
                         }
                         url = url.replace(&token, &encoded)
                     }
-                    "query" => query.push(
-                        json!({"key":encode(&name),"value":encode(&value),"disabled":!required}),
-                    ),
+                    "query" => query.push(json!({"key":key,"value":value,"disabled":!required})),
                     "header" => {
                         headers.push(json!({"key":name,"value":value,"disabled":!required}))
                     }
-                    "cookie" => {
-                        cookies.push((format!("{}={}", encode(&name), encode(&value)), required))
-                    }
+                    "cookie" => cookies.push((format!("{key}={value}"), required)),
                     _ => return Err("Unsupported parameter location".into()),
                 }
             }
@@ -268,86 +283,136 @@ impl Resolver {
             let raw = json!({"raw":url,"query":query}).to_string();
             let node = crate::document::Node::parse(&raw)?;
             let draft = crate::request::Draft {
-                url,
+                url: url.clone(),
                 params: crate::document::url::rows(node.get("query").ok_or("Missing query")?),
                 ..Default::default()
             };
             request["url"] = serde_json::from_str(&crate::document::url::render(&raw, &draft)?)
                 .map_err(|e| e.to_string())?;
         }
+        request["x-servers"] = json!(bases);
+        request["x-route"] = url
+            .strip_prefix(base)
+            .unwrap_or("")
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .into();
         if let Some(body) = op.get("requestBody") {
             let (file, body) = self.resolve(path.to_owned(), body.clone())?;
             let content = body["content"]
                 .as_object()
                 .ok_or("Missing request content")?;
-            let (media, fields) = content.iter().next().ok_or("Missing media type")?;
-            docs.push(format!(
-                "Request media types {}",
-                content.keys().cloned().collect::<Vec<_>>().join(", ")
-            ));
-            let schema = self.resolve(file, fields["schema"].clone())?.1;
-            let example = fields
-                .get("example")
-                .or_else(|| {
-                    fields["examples"]
-                        .as_object()?
-                        .values()
-                        .next()?
-                        .get("value")
-                })
-                .or_else(|| schema.get("example"))
-                .or_else(|| schema.get("default"));
-            let text = example.map_or_else(String::new, |v| {
-                if media.contains("json") {
-                    v.to_string()
-                } else {
-                    v.as_str().unwrap_or("").into()
+            let mut bodies = vec![];
+            for (media, fields) in content {
+                let schema = self.resolve(file.clone(), fields["schema"].clone())?.1;
+                docs.push(format!(
+                    "Request {media} · required fields {}",
+                    schema["required"]
+                ));
+                let mut examples = self.examples(&file, fields, media, &mut budget)?;
+                if examples.is_empty() {
+                    let text = schema
+                        .get("example")
+                        .or_else(|| schema.get("examples")?.get(0))
+                        .or_else(|| schema.get("default"))
+                        .map(|v| body_text(media, v))
+                        .unwrap_or_default();
+                    budget = budget
+                        .checked_sub(text.len() + media.len() + 64)
+                        .ok_or("Example budget exceeded")?;
+                    examples.push(("default".into(), text))
                 }
-            });
-            if body["required"] == true && text.is_empty() {
-                docs.push("Required body missing. Supply a value before sending.".into());
-                request["x-required-body"] = true.into()
+                for (label, text) in examples {
+                    bodies.push(json!([media, label, text]))
+                }
             }
-            request["body"] = json!({"mode":"raw","raw":text});
-            headers.push(json!({"key":"Content-Type","value":media}))
+            let first = bodies
+                .iter()
+                .find(|v| v[2] != "")
+                .or_else(|| bodies.first())
+                .ok_or("Missing media type")?;
+            if body["required"] == true {
+                request["x-required-body"] = true.into();
+                docs.push("Request body required".into());
+            }
+            request["body"] = json!({"mode":"raw","raw":first[2]});
+            headers.push(json!({"key":"Content-Type","value":first[0]}));
+            request["x-bodies"] = bodies.into();
+        }
+        let mut responses = vec![];
+        for (status, response) in op["responses"].as_object().into_iter().flatten() {
+            let Ok(code) = status.parse::<u16>() else {
+                continue;
+            };
+            let (file, r) = self.resolve(path.to_owned(), response.clone())?;
+            for (media, fields) in r["content"].as_object().into_iter().flatten() {
+                for (label, text) in self.examples(&file, fields, media, &mut budget)? {
+                    budget = budget
+                        .checked_sub(
+                            r["description"].as_str().map_or(0, str::len) + media.len() + 64,
+                        )
+                        .ok_or("Response budget exceeded")?;
+                    responses.push(json!({"name":format!("{code} {media} {label}"),"code":code,"status":r["description"].as_str().unwrap_or(""),"header":[{"key":"Content-Type","value":media}],"body":text}));
+                }
+            }
+        }
+        if !responses.is_empty() {
+            request["x-responses"] = responses.into()
         }
         if let Some(security) = op.get("security").or_else(|| root.get("security")) {
-            docs.push(format!("Security {security}"));
             let choices = security.as_array().ok_or("Invalid security requirements")?;
-            if choices.is_empty()
-                || choices
-                    .iter()
-                    .any(|o| o.as_object().is_some_and(|o| o.is_empty()))
-            {
-                request["auth"] = json!({"type":"noauth"})
-            } else {
-                let choice = choices[0]
+            let mut options = vec![];
+            if choices.is_empty() {
+                options.push(json!(["Anonymous",{"type":"noauth"}]))
+            }
+            for requirement in choices {
+                let choice = requirement
                     .as_object()
-                    .filter(|v| v.len() == 1)
-                    .ok_or("Combined authentication unsupported")?;
-                let key = choice.keys().next().ok_or("Missing security scheme")?;
-                let scheme = self
-                    .resolve(
-                        path.to_owned(),
-                        root["components"]["securitySchemes"][key].clone(),
-                    )?
-                    .1;
-                let token = format!("{{{{{key}}}}}");
-                request["auth"] = match (scheme["type"].as_str(), scheme["scheme"].as_str()) {
-                    (Some("http"), Some("bearer")) => {
-                        json!({"type":"bearer","bearer":[{"key":"token","value":token}]})
+                    .ok_or("Invalid security requirement")?;
+                if choice.is_empty() {
+                    if options.first().is_none_or(|v| v[1]["type"] != "noauth") {
+                        options.insert(0, json!(["Anonymous",{"type":"noauth"}]));
                     }
-                    (Some("http"), Some("basic")) => {
-                        json!({"type":"basic","basic":[{"key":"username","value":format!("{{{{{key}_user}}}}")},{"key":"password","value":token}]})
-                    }
-                    (Some("apiKey"), _)
-                        if matches!(scheme["in"].as_str(), Some("query" | "header")) =>
-                    {
-                        json!({"type":"apikey","apikey":[{"key":"key","value":scheme["name"]},{"key":"value","value":token},{"key":"in","value":scheme["in"]}]})
-                    }
-                    _ => return Err("Unsupported security scheme".into()),
+                    continue;
+                }
+                if choice.len() != 1 {
+                    docs.push(format!("Unsupported combined authentication {requirement}"));
+                    continue;
+                }
+                let option = (|| -> Result<V> {
+                    let key = choice.keys().next().ok_or("Missing security scheme")?;
+                    let scheme = self
+                        .resolve(
+                            path.to_owned(),
+                            root["components"]["securitySchemes"][key].clone(),
+                        )?
+                        .1;
+                    let token = format!("{{{{{key}}}}}");
+                    let auth = match (scheme["type"].as_str(), scheme["scheme"].as_str()) {
+                        (Some("http"), Some("bearer")) => {
+                            json!({"type":"bearer","bearer":[{"key":"token","value":token}]})
+                        }
+                        (Some("http"), Some("basic")) => {
+                            json!({"type":"basic","basic":[{"key":"username","value":format!("{{{{{key}_user}}}}")},{"key":"password","value":token}]})
+                        }
+                        (Some("apiKey"), _)
+                            if matches!(scheme["in"].as_str(), Some("query" | "header")) =>
+                        {
+                            json!({"type":"apikey","apikey":[{"key":"key","value":scheme["name"]},{"key":"value","value":token},{"key":"in","value":scheme["in"]}]})
+                        }
+                        _ => return Err("Unsupported security scheme".into()),
+                    };
+
+                    Ok(json!([key, auth]))
+                })();
+                match option {
+                    Ok(v) => options.push(v),
+                    Err(e) => docs.push(format!("{requirement} · {e}")),
                 }
             }
+            request["auth"] = options.first().ok_or_else(|| docs.join(" / "))?[1].clone();
+            request["x-security"] = options.into()
         }
         if op.get("callbacks").is_some() {
             docs.push("Callbacks are not executed.".into())
@@ -359,11 +424,38 @@ impl Resolver {
         request["description"] = docs.join("\n").into();
         Ok(request)
     }
+    fn examples(
+        &mut self,
+        file: &Path,
+        fields: &V,
+        media: &str,
+        budget: &mut usize,
+    ) -> Result<Vec<(String, String)>> {
+        let mut examples = vec![];
+        if let Some(v) = fields.get("example") {
+            let text = body_text(media, v);
+            *budget = budget
+                .checked_sub(text.len() + media.len() + 64)
+                .ok_or("Example budget exceeded")?;
+            examples.push(("example".into(), text))
+        }
+        for (name, raw) in fields["examples"].as_object().into_iter().flatten() {
+            let (_, e) = self.resolve(file.to_owned(), raw.clone())?;
+            if let Some(v) = e.get("value") {
+                let text = body_text(media, v);
+                *budget = budget
+                    .checked_sub(text.len() + media.len() + name.len() + 64)
+                    .ok_or("Example budget exceeded")?;
+                examples.push((name.clone(), text))
+            }
+        }
+        Ok(examples)
+    }
     pub fn path_item(&mut self, path: &Path, item: &V) -> Result<(PathBuf, V)> {
         self.resolve(path.to_owned(), item.clone())
     }
 }
-fn encode(v: &str) -> String {
+pub(super) fn encode(v: &str) -> String {
     if v.starts_with("{{") && v.ends_with("}}") {
         return v.into();
     }
@@ -377,4 +469,12 @@ fn encode(v: &str) -> String {
         }
     }
     s
+}
+
+fn body_text(media: &str, v: &V) -> String {
+    if media.contains("json") {
+        v.to_string()
+    } else {
+        v.as_str().map_or_else(|| v.to_string(), str::to_owned)
+    }
 }

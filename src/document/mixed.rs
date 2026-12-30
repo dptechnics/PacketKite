@@ -15,7 +15,62 @@ enum Mode {
     Save,
     Export,
 }
-fn visit(n: &Node, mode: &Mode, patch: &mut Vec<Patch>) -> Result<(), String> {
+#[derive(Default)]
+struct Library {
+    values: BTreeMap<String, Value>,
+    remaining: usize,
+}
+impl Library {
+    fn expand(&mut self, raw: &str) -> Result<Value, String> {
+        let mut v: Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        if let Some(key) = v.get("layoutRef") {
+            let name = key.as_str().ok_or("Invalid layout reference")?;
+            let layout = self
+                .values
+                .get(name)
+                .ok_or_else(|| format!("Unknown binary layout {name}"))?;
+            if v.get("layout").is_some() {
+                return Err("Specify a layout or a reference".into());
+            }
+            self.remaining = self
+                .remaining
+                .checked_sub(layout.to_string().len())
+                .ok_or("Expanded binary layouts exceed 32 MiB")?;
+            v["layout"] = layout.clone();
+        }
+        Ok(v)
+    }
+    fn collect(&mut self, v: &mut Value) -> Result<(), String> {
+        if let Some(key) = v.get("layoutRef") {
+            let name = key
+                .as_str()
+                .filter(|v| !v.trim().is_empty() && v.len() <= 256)
+                .ok_or("Invalid layout name")?
+                .to_owned();
+            let layout = v
+                .as_object_mut()
+                .and_then(|o| o.remove("layout"))
+                .ok_or("Missing layout definition")?;
+            if let Some(other) = self.values.get(&name) {
+                if other != &layout {
+                    let decode = |v: &Value| {
+                        serde_json::from_value::<Vec<crate::ws::layout::Field>>(v.clone())
+                            .map_err(|e| e.to_string())
+                    };
+                    if decode(other)? != decode(&layout)? {
+                        return Err(format!(
+                            "Layout {name} already exists. Detach and use a new name."
+                        ));
+                    }
+                }
+            } else {
+                self.values.insert(name, layout);
+            }
+        }
+        Ok(())
+    }
+}
+fn visit(n: &Node, mode: &Mode, patch: &mut Vec<Patch>, lib: &mut Library) -> Result<(), String> {
     let a = n
         .get("item")
         .filter(|a| a.array())
@@ -34,13 +89,14 @@ fn visit(n: &Node, mode: &Mode, patch: &mut Vec<Patch>) -> Result<(), String> {
             if !v.is_object() {
                 return Err("Invalid socket definition".into());
             }
+            lib.collect(&mut v)?;
             v["position"] = i.into();
             v["name"] = c.string("name").ok_or("Missing connection name")?.into();
             sockets.push(v);
         } else {
             regular.push(c);
             if c.get("request").is_none() {
-                visit(c, mode, patch)?
+                visit(c, mode, patch, lib)?
             }
         }
     }
@@ -63,13 +119,7 @@ fn visit(n: &Node, mode: &Mode, patch: &mut Vec<Patch>) -> Result<(), String> {
                 let name = item.string("name").ok_or("Missing connection name")?;
                 if pos >= l.items.len() + regular.len()
                     || rows
-                        .insert(
-                            pos,
-                            row(
-                                &name,
-                                serde_json::from_str(item.raw).map_err(|e| e.to_string())?,
-                            ),
-                        )
+                        .insert(pos, row(&name, lib.expand(item.raw)?))
                         .is_some()
                 {
                     return Err("Duplicate or invalid connection position".into());
@@ -157,10 +207,44 @@ fn visit(n: &Node, mode: &Mode, patch: &mut Vec<Patch>) -> Result<(), String> {
 }
 fn transform(mut text: String, mode: Mode) -> Result<String, String> {
     let mut patches = vec![];
-    visit(&Node::parse(&text)?, &mode, &mut patches)?;
+    let root = Node::parse(&text)?;
+    let old = root.get("packetkite").and_then(|n| n.get("layouts"));
+    let mut lib = Library {
+        remaining: MAX_SOURCE as usize,
+        ..Default::default()
+    };
+    if let Some(v) = old {
+        lib.values = serde_json::from_str(v.raw).map_err(|e| e.to_string())?;
+    }
+    let count = lib.values.len();
+    visit(&root, &mode, &mut patches, &mut lib)?;
+    drop(root);
     patches.sort_by_key(|p| p.0.start);
     for (span, value) in patches.into_iter().rev() {
         text.replace_range(span, &value)
+    }
+    if matches!(mode, Mode::Export) || lib.values.len() != count {
+        let root = Node::parse(&text)?;
+        if let Some(ext) = root.get("packetkite") {
+            let replaced = if matches!(mode, Mode::Export) {
+                let mut value: Value = serde_json::from_str(ext.raw).map_err(|e| e.to_string())?;
+                if let Some(obj) = value.as_object_mut() {
+                    obj.remove("layouts");
+                }
+                value.to_string()
+            } else {
+                url::fields(ext.raw, vec![("layouts", json!(lib.values).to_string())])?
+            };
+            text.replace_range(ext.span.clone(), &replaced);
+        } else if !lib.values.is_empty() && matches!(mode, Mode::Save) {
+            return url::fields(
+                &text,
+                vec![(
+                    "packetkite",
+                    json!({"version":1,"layouts":lib.values}).to_string(),
+                )],
+            );
+        }
     }
     Ok(text)
 }

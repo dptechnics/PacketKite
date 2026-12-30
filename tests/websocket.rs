@@ -479,3 +479,79 @@ async fn retry_budget_and_disabled_reconnect() {
         .unwrap()
     }
 }
+
+#[test]
+fn shared_layout_reuse_detach_and_conflicting_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let create = |name: &str, other: bool| {
+        let path = tmp.path().join(name);
+        fs::write(&path, include_str!("../fixtures/postman/mixed.json")).unwrap();
+        let doc = Document::open(&path).unwrap();
+        let mut d = doc.entries[1].draft.clone();
+        let c = d.socket.as_mut().unwrap();
+        c.layout_ref = "Gateway".into();
+        c.layout = ws::layout::gateway();
+        c.protocol = "custom".into();
+        c.messages[0].values = ws::layout::decode(&c.layout, DATA).unwrap();
+        if other {
+            c.layout[0].name = "Other".into()
+        }
+        doc.save(&Edits::from([(1, d)])).unwrap().unwrap()
+    };
+    let doc = create("first.json", false);
+    let transfer = Change::Transfer {
+        from: vec![1],
+        parent: vec![],
+        at: 2,
+        copy: true,
+    };
+    let snap = Snapshot(Arc::new(doc), Edits::new());
+    let other = Snapshot(Arc::new(create("second.json", true)), Edits::new());
+    assert!(structure::commit(&snap, Some(&other), &transfer).is_err());
+    let doc = structure::commit(&snap, None, &transfer)
+        .unwrap()
+        .remove(0)
+        .doc;
+    let disk: serde_json::Value = serde_json::from_slice(&fs::read(&doc.path).unwrap()).unwrap();
+    assert_eq!(
+        disk["packetkite"]["layouts"]["Gateway"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    for (i, s) in disk["packetkite"]["websockets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(s["layoutRef"], "Gateway");
+        assert!(s.get("layout").is_none());
+        let c = doc.entries[i + 1].draft.socket.as_ref().unwrap();
+        assert_eq!(c.messages[0].payload(c).unwrap().1, DATA);
+    }
+    let mut d = doc.entries[1].draft.clone();
+    d.socket.as_mut().unwrap().layout_ref.clear();
+    let doc = doc.save(&Edits::from([(1, d)])).unwrap().unwrap();
+    assert!(
+        doc.entries[1]
+            .draft
+            .socket
+            .as_ref()
+            .unwrap()
+            .layout_ref
+            .is_empty()
+    );
+    assert_eq!(
+        doc.entries[2].draft.socket.as_ref().unwrap().layout_ref,
+        "Gateway"
+    );
+    let out = tempfile::tempdir().unwrap();
+    doc.export_postman(&Edits::new(), out.path()).unwrap();
+    assert!(
+        !fs::read_to_string(out.path().join("collection.json"))
+            .unwrap()
+            .contains("layouts")
+    );
+}

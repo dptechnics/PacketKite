@@ -7,6 +7,7 @@ use tokio::sync::Semaphore;
 static HISTORY: Semaphore = Semaphore::const_new(16 * 1024 * 1024);
 struct Row {
     id: u64,
+    page: std::sync::atomic::AtomicUsize,
     session: u64,
     event: Event,
     time: String,
@@ -19,6 +20,13 @@ struct History {
     evicted: usize,
     open: bool,
     session: u64,
+}
+const TIMELINE_ROWS: usize = 32;
+fn timeline_range(rows: &[Arc<Row>], through: Option<u64>) -> std::ops::Range<usize> {
+    let end = through
+        .map_or(rows.len(), |id| rows.partition_point(|r| r.id <= id))
+        .max(rows.len().min(TIMELINE_ROWS));
+    end.saturating_sub(TIMELINE_ROWS)..end
 }
 impl History {
     fn push(&mut self, event: Event) {
@@ -44,6 +52,7 @@ impl History {
         self.used += n;
         self.rows.push_back(Arc::new(Row {
             id: unique(),
+            page: Default::default(),
             session: self.session,
             event,
             time: time::OffsetDateTime::now_utc().time().to_string(),
@@ -57,9 +66,12 @@ pub(super) struct PanelState {
     pub pending: Option<(ws::Session, Config)>,
     history: Arc<Mutex<History>>,
     composer: Message,
+    layout_name: String,
     error: String,
     filter: String,
     inspect: usize,
+    through: Option<u64>,
+    pressed: Option<u64>,
     file: Option<Job<Result<Option<String>, String>>>,
 }
 fn line(ui: &mut Ui, label: &str, v: &mut String) {
@@ -124,7 +136,13 @@ fn designer(ui: &mut Ui, c: &mut Config) {
     ui.weak("Length is calculated from the next field. Latin1 rejects lossy characters.");
 }
 impl PanelState {
-    fn compose(&mut self, ui: &mut Ui, c: &mut Config, busy: bool) {
+    fn compose(
+        &mut self,
+        ui: &mut Ui,
+        c: &mut Config,
+        busy: bool,
+        doc: &packetkite::document::Document,
+    ) {
         ui.horizontal_wrapped(|ui| {
             for (key, name) in [
                 ("raw", "Raw WebSocket"),
@@ -150,7 +168,41 @@ impl PanelState {
  }
  });
         if c.protocol == "custom" {
-            ui.collapsing("Design record layout", |ui| designer(ui, c));
+            ui.collapsing("Design record layout", |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Collection layouts");
+                        for (name, fields) in &doc.layouts {
+                            if ui.selectable_label(c.layout_ref == *name, name).clicked() {
+                                c.layout.clone_from(fields);
+                                c.layout_ref.clone_from(name)
+                            }
+                        }
+                    });
+                    if c.layout_ref.is_empty() {
+                        line(ui, "New layout name", &mut self.layout_name);
+                        let name = self.layout_name.trim();
+                        if ui
+                            .add_enabled(
+                                !name.is_empty()
+                                    && name.len() <= 256
+                                    && !doc.layouts.contains_key(name)
+                                    && !c.layout.is_empty(),
+                                Button::new("Share on save"),
+                            )
+                            .clicked()
+                        {
+                            c.layout_ref = name.into()
+                        }
+                    } else {
+                        ui.label(format!("Using {}", c.layout_ref));
+                        if ui.button("Detach editable copy").clicked() {
+                            c.layout_ref.clear()
+                        }
+                    }
+                    ui.add_enabled_ui(c.layout_ref.is_empty(), |ui| designer(ui, c));
+                });
+            });
         }
         let mut remove = None;
         for (i, m) in c.messages.iter_mut().enumerate() {
@@ -324,46 +376,101 @@ impl PanelState {
         });
         let current = h.session;
         let ready = h.open;
-        let rows = h.rows.iter().cloned().collect::<Vec<_>>();
+        let mut rows = h
+            .rows
+            .iter()
+            .filter(|row| c.controls || !row.event.control)
+            .cloned()
+            .collect::<Vec<_>>();
         drop(h);
         line(ui, "Filter", &mut self.filter);
+        let inspect = self.inspect;
+        let preview = |row: &Row| {
+            let e = &row.event;
+            let pages = e.bytes.len().div_ceil(4096);
+            let page = row
+                .page
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .min(pages.saturating_sub(1));
+            let b = &e.bytes[page * 4096..e.bytes.len().min((page + 1) * 4096)];
+            let mut text = match inspect {
+                1 => ws::hex(b),
+                2 => serde_json::from_slice::<serde_json::Value>(b)
+                    .and_then(|v| serde_json::to_string_pretty(&v))
+                    .unwrap_or_else(|_| String::from_utf8_lossy(b).into_owned()),
+                _ => String::from_utf8_lossy(b).into_owned(),
+            };
+            if c.protocol == "custom" && e.code == 2 {
+                let decoded = if b.len() == e.bytes.len() {
+                    layout::decode(&c.layout, b)
+                        .map(|v| format!("{v:?}"))
+                        .unwrap_or_else(|e| e)
+                } else {
+                    "Large record".into()
+                };
+                text = format!("{decoded}\n{text}");
+            }
+
+            (page, pages, text)
+        };
+        if !self.filter.is_empty() {
+            rows.retain(|row| row.event.code == 0 || preview(row).2.contains(&self.filter));
+        }
+        let mut range = timeline_range(&rows, self.through);
+        if rows.len() > TIMELINE_ROWS {
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(range.start > 0, Button::new("Older"))
+                    .clicked()
+                {
+                    self.through = Some(rows[range.start - 1].id);
+                }
+                if ui
+                    .add_enabled(range.end < rows.len(), Button::new("Newer"))
+                    .clicked()
+                {
+                    self.through = rows.get(range.end + TIMELINE_ROWS - 1).map(|row| row.id)
+                }
+                if ui.button("Latest").clicked() {
+                    self.through = None
+                }
+                ui.label(format!(
+                    "{}–{} of {}",
+                    range.start + 1,
+                    range.end,
+                    rows.len()
+                ));
+            });
+            range = timeline_range(&rows, self.through);
+        } else {
+            self.through = None
+        }
+        // Recycle a fixed set of egui IDs. Latch the event identity on
+        // press so a moving timeline can never redirect a release.
+        let pressed = ui.input(|i| i.pointer.any_pressed());
+        if pressed {
+            self.pressed = None
+        }
         ScrollArea::vertical()
             .id_salt("messages")
             .stick_to_bottom(c.scroll)
             .show(ui, |ui| {
-                for row in &rows {
-                    let i = row.id;
+                for (slot, row) in rows[range].iter().enumerate() {
                     let e = &row.event;
-                    if e.control && !c.controls {
-                        continue;
-                    }
-                    let pages = e.bytes.len().div_ceil(4096);
-                    let page_id = ui.scope_id().with(("message-page", i));
-                    let mut page = ui
-                        .data(|d| d.get_temp::<usize>(page_id).unwrap_or_default())
-                        .min(pages.saturating_sub(1));
-                    let b = &e.bytes[page * 4096..e.bytes.len().min((page + 1) * 4096)];
-                    let mut text = match self.inspect {
-                        1 => ws::hex(b),
-                        2 => serde_json::from_slice::<serde_json::Value>(b)
-                            .and_then(|v| serde_json::to_string_pretty(&v))
-                            .unwrap_or_else(|_| String::from_utf8_lossy(b).into_owned()),
-                        _ => String::from_utf8_lossy(b).into_owned(),
+                    let (mut page, pages, text) = preview(row);
+                    let mut clicked = |r: Response| {
+                        if pressed && r.is_pointer_button_down_on() {
+                            self.pressed = Some(row.id)
+                        }
+                        r.clicked()
+                            && (!r.clicked_by(PointerButton::Primary)
+                                || self.pressed == Some(row.id)
+                                || r.has_focus()
+                                    && r.ctx.input(|i| {
+                                        i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)
+                                    }))
                     };
-                    if c.protocol == "custom" && e.code == 2 {
-                        let decoded = if b.len() == e.bytes.len() {
-                            layout::decode(&c.layout, b)
-                                .map(|v| format!("{v:?}"))
-                                .unwrap_or_else(|e| e)
-                        } else {
-                            "Large record".into()
-                        };
-                        text = format!("{decoded}\n{text}");
-                    }
-                    if e.code != 0 && !self.filter.is_empty() && !text.contains(&self.filter) {
-                        continue;
-                    }
-                    ui.push_id(i, |ui| {
+                    ui.push_id(slot, |ui| {
                         ui.horizontal_wrapped(|ui| {
                             ui.weak(&row.time);
                             ui.strong(&e.label);
@@ -376,7 +483,7 @@ impl PanelState {
                                     && ready
                                     && row.session == current
                                     && let Some(ch) = self.channel.as_ref()
-                                    && ui.button("ACK []").clicked()
+                                    && clicked(ui.button("ACK []"))
                                     && ch
                                         .send
                                         .try_send(Message {
@@ -388,12 +495,12 @@ impl PanelState {
                                 {
                                     self.error = "Busy or disconnected".into()
                                 }
-                                if ui.small_button("Copy preview").clicked() {
+                                if clicked(ui.small_button("Copy preview")) {
                                     ui.ctx().copy_text(text.clone())
                                 }
                                 if c.protocol == "raw"
                                     && matches!(e.code, 1 | 2)
-                                    && ui.small_button("Load to resend").clicked()
+                                    && clicked(ui.small_button("Load to resend"))
                                 {
                                     self.composer.kind =
                                         if e.code == 1 { "text" } else { "hex" }.into();
@@ -408,19 +515,16 @@ impl PanelState {
                         if !text.is_empty() {
                             ui.monospace(text);
                         }
-                        if b.len() < e.bytes.len() {
+                        if pages > 1 {
                             ui.horizontal(|ui| {
-                                if ui.add_enabled(page > 0, Button::new("Previous")).clicked() {
+                                if clicked(ui.add_enabled(page > 0, Button::new("Previous"))) {
                                     page -= 1
                                 }
                                 ui.label(format!("Page {} of {pages}", page + 1));
-                                if ui
-                                    .add_enabled(page + 1 < pages, Button::new("Next"))
-                                    .clicked()
-                                {
+                                if clicked(ui.add_enabled(page + 1 < pages, Button::new("Next"))) {
                                     page += 1
                                 }
-                                ui.data_mut(|d| d.insert_temp(page_id, page))
+                                row.page.store(page, std::sync::atomic::Ordering::Relaxed)
                             });
                         }
                     });
@@ -515,7 +619,7 @@ impl Tab {
                             .edit(ui, &mut d.tls, profile.tls.as_deref(), true);
                     });
                     if let Some(c) = d.socket.as_mut() {
-                        self.socket.compose(ui, c, busy)
+                        self.socket.compose(ui, c, busy, &f.doc)
                     }
                 });
             });
@@ -572,6 +676,11 @@ fn history_budget_releases() {
         h.push(event(20))
     }
     assert_eq!((h.rows.len(), h.evicted), (1000, 9000));
+    let rows = h.rows.iter().cloned().collect::<Vec<_>>();
+    assert_eq!(timeline_range(&rows, None), 968..1000);
+    assert_eq!(timeline_range(&rows, Some(rows[967].id)), 936..968);
+    assert_eq!(timeline_range(&rows, Some(0)), 0..32);
+    drop(rows);
     h.push(event(ws::LIMIT));
     assert_eq!(h.rows.len(), 1);
     let mut more: Vec<History> = (0..4).map(|_| History::default()).collect();

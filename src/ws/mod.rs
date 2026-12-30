@@ -21,6 +21,8 @@ pub struct Config {
     pub namespace: String,
     pub path: String,
     pub namespace_auth: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub layout_ref: String,
     pub layout: Vec<layout::Field>,
 }
 impl Default for Config {
@@ -37,6 +39,7 @@ impl Default for Config {
             namespace: "/".into(),
             path: "/socket.io/".into(),
             namespace_auth: String::new(),
+            layout_ref: String::new(),
             layout: vec![],
         }
     }
@@ -90,6 +93,11 @@ pub(crate) fn definition(d: &Draft, prior: Option<&str>) -> Result<Value, String
     obj.as_object_mut()
         .ok_or("Invalid connection")?
         .extend(v.as_object().ok_or("Invalid options")?.clone());
+    if cfg.layout_ref.is_empty() {
+        obj.as_object_mut()
+            .ok_or("Invalid connection")?
+            .remove("layoutRef");
+    }
     obj["url"] = d.url.clone().into();
     obj["headers"] = serde_json::json!(d.headers);
     obj["auth"] = serde_json::json!(d.auth);

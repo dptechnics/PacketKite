@@ -1,5 +1,23 @@
 # PacketKite handoff
 
+## Completion pass on feature/m5-distribution
+
+[Review by decision and release measurements](measurements/DESIGN_REVIEW.md).
+Formatting, locked all-target Clippy with warnings denied, software release
+build, 164 software tests and 163 Glow tests passed. Seven opt-in tests
+skipped per backend. Six generated files passed the offline checker.
+A 120,000-frame desktop soak exposed timeline growth. After bounding UI
+identities and visible rows, final private WS fell from 122.78 to 14.33 MiB.
+Both runs passed ping, close, restart and unchanged-source checks.
+
+Shared binary layouts, response page highlights, OpenAPI choices, common
+structured parameters, example conversion and isolated binding recovery
+supersede the corresponding earlier limitations. Added private native
+workflow, inventory provenance, installer sequencing and package checks.
+Native foreign platforms, actual installation, independent consumer
+applications, notice approval, signing and service deployment remain open.
+No publication, merge, installer execution or system changes.
+
 ## Windows development build
 
 [Desktop review and compatibility](measurements/DESKTOP_VALIDATION.md).

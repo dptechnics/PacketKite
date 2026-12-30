@@ -361,8 +361,19 @@ impl Operation {
         } else {
             draft.url = expand_url(&draft.url)?;
         }
+        for h in draft
+            .headers
+            .iter_mut()
+            .filter(|h| !h.disabled && h.key.eq_ignore_ascii_case("cookie"))
+        {
+            h.value = expand_url(&h.value)?;
+        }
         let mut expand = |t: &str| r.expand(t, &mut vec![]);
-        for h in draft.headers.iter_mut().filter(|h| !h.disabled) {
+        for h in draft
+            .headers
+            .iter_mut()
+            .filter(|h| !h.disabled && !h.key.eq_ignore_ascii_case("cookie"))
+        {
             h.key = expand(&h.key)?;
             h.value = expand(&h.value)?;
         }
