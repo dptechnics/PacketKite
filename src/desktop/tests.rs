@@ -1276,3 +1276,91 @@ fn release_unused_jars_without_losing_session_state() {
     store.collect();
     assert_eq!(store.jars.len(), 2);
 }
+
+#[tokio::test]
+async fn response_views_keep_cookie_values_private_and_do_not_resend() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ctx = Context::default();
+    style::setup(&ctx);
+    let mut app = Desktop::default();
+    app.tabs[0].draft.url = format!("http://{}/", listener.local_addr().unwrap());
+    draw(&ctx, &mut app, vec![]);
+    draw(&ctx, &mut app, vec![key(Key::Enter, Modifiers::COMMAND)]);
+    let (mut client, _) =
+        tokio::time::timeout(std::time::Duration::from_secs(3), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+    let mut req = [0; 1024];
+    assert!(client.read(&mut req).await.unwrap() > 0);
+    client.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nSet-Cookie: demo_session=never-show-this; HttpOnly; Secure\r\nSet-Cookie: language=private-value\r\nConnection: close\r\n\r\nok").await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while app.tabs[0].reply.is_none() {
+            draw(&ctx, &mut app, vec![]);
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let reply = app.tabs[0]
+        .reply
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .clone();
+    let details = reply.details.as_ref().unwrap();
+    assert!(details.headers_after <= reply.elapsed);
+    assert_eq!(details.cookie_count, 2);
+    assert!(details.cookies[0].secure && details.cookies[0].http_only);
+    assert!(!reply.headers.contains("never-show-this"));
+    assert!(
+        !serde_json::to_string(&reply.previous())
+            .unwrap()
+            .contains("demo_session")
+    );
+    for (name, expected) in [
+        ("Cookies", "demo_session"),
+        ("Timing", "Time to final headers"),
+        ("Headers", "[redacted]"),
+    ] {
+        choose(&ctx, &mut app, name);
+        let frame = draw(&ctx, &mut app, vec![]);
+        assert!(shown(&frame, expected).is_some(), "{name}");
+        assert!(shown(&frame, "never-show-this").is_none());
+        assert!(shown(&frame, "private-value").is_none());
+        assert!(app.tabs[0].active.is_none());
+        assert!(std::sync::Arc::ptr_eq(
+            app.tabs[0].reply.as_ref().unwrap().as_ref().unwrap(),
+            &reply
+        ));
+    }
+}
+
+#[tokio::test]
+async fn url_shortcut_and_settings_are_local_edits() {
+    let ctx = Context::default();
+    style::setup(&ctx);
+    let mut app = Desktop::default();
+    app.tabs[0].draft.url = "http://127.0.0.1/old".into();
+    draw(&ctx, &mut app, vec![]);
+    choose(&ctx, &mut app, "Settings");
+    choose(&ctx, &mut app, "Follow redirects");
+    assert!(app.tabs[0].draft.redirects);
+    choose(&ctx, &mut app, "Side by side");
+    let side = draw(&ctx, &mut app, vec![]);
+    assert!(shown(&side, "TLS security").is_some());
+    assert!(app.session.layout.side);
+    choose(&ctx, &mut app, "Stacked");
+    assert!(shown(&draw(&ctx, &mut app, vec![]), "TLS security").is_some());
+    draw(&ctx, &mut app, vec![key(Key::L, Modifiers::COMMAND)]);
+    draw(
+        &ctx,
+        &mut app,
+        vec![Event::Paste("http://127.0.0.1/new?a=b".into())],
+    );
+    assert_eq!(app.tabs[0].draft.url, "http://127.0.0.1/new?a=b");
+    assert_eq!(app.tabs[0].draft.params.len(), 1);
+    assert!(app.tabs[0].active.is_none());
+}

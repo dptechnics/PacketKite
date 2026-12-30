@@ -548,6 +548,8 @@ impl Viewer {
                     r.complete() && self.job.is_none(),
                     Button::new("Save original…"),
                 )
+                .on_hover_text("Save the response bytes as received, before decoding or formatting.")
+                .on_disabled_hover_text(if !r.complete(){"The complete response is unavailable. Use Send and download response for a new request."}else{"Wait for the current operation to finish."})
                 .clicked()
             {
                 let r = r.clone();

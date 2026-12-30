@@ -78,8 +78,18 @@ pub(super) fn editor(
         draft.parse_url();
         changed = true;
     }
-    if focus {
+    let select_url = !Popup::is_any_open(ui.ctx())
+        && !ui.memory(|m| m.top_modal_layer().is_some())
+        && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L));
+    if focus || select_url {
         response.request_focus();
+        if select_url && let Some(mut state) = TextEdit::load_state(ui.ctx(), response.id) {
+            state.cursor.set_char_range(Some(text::CCursorRange::two(
+                text::CCursor::new(0),
+                text::CCursor::new(draft.url.chars().count()),
+            )));
+            state.store(ui.ctx(), response.id);
+        }
     }
     ui.painter()
         .rect_stroke(group, 5., Stroke::new(1., c.border), StrokeKind::Inside);
@@ -106,7 +116,7 @@ pub(super) fn editor(
     let mut download = false;
     if !busy {
         send.context_menu(|ui| {
-            if ui.button("Send and save original…").clicked() {
+            if ui.button("Send and download response…").clicked() {
                 download = true;
                 controls.download = true;
                 ui.close()
@@ -168,10 +178,14 @@ pub(super) fn editor(
                 StrokeKind::Inside,
             );
         }
-        save.clicked()
+        save.on_hover_text(if entry.is_some() {
+            "Save all pending changes in this collection, including other requests."
+        } else {
+            "Choose a collection and name for this request."
+        })
+        .clicked()
     };
     ui.add_space(8.);
-    let section = ui.scope_id().with("parameters");
     #[cfg(feature = "review")]
     let initial = matches!(
         std::env::var("KITE_SCENE").as_deref(),
@@ -179,7 +193,7 @@ pub(super) fn editor(
     );
     #[cfg(not(feature = "review"))]
     let initial = false;
-    let mut page = ui.data(|d| d.get_temp::<u8>(section).unwrap_or(u8::from(initial)));
+    let mut page = controls.section.unwrap_or(u8::from(initial));
     #[cfg(feature = "review")]
     if matches!(
         std::env::var("KITE_SCENE").as_deref(),
@@ -197,20 +211,57 @@ pub(super) fn editor(
             .max_rect(title)
             .layout(Layout::left_to_right(Align::Center)),
     );
-    bar.selectable_value(&mut page, 1, format!("Parameters  {}", draft.params.len()));
-    bar.selectable_value(&mut page, 0, format!("Headers  {}", draft.headers.len()));
-    bar.selectable_value(&mut page, 2, "Authorization");
-    bar.selectable_value(&mut page, 4, "Body");
-    bar.selectable_value(&mut page, 3, "TLS");
-    if !busy
-        && bar.available_width() > 163.
-        && bar
-            .small_button("Send and save original…")
-            .on_hover_text("Stream this response to a new file, including any sensitive bytes.")
-            .clicked()
-    {
-        download = true;
-        controls.download = true;
+    let sections = [
+        (1, format!("Parameters  {}", draft.params.len())),
+        (0, format!("Headers  {}", draft.headers.len())),
+        (2, "Authorization".to_owned()),
+        (4, "Body".to_owned()),
+        (3, "Settings".to_owned()),
+    ];
+    let compact = bar.available_width() < 570.;
+    let current = page;
+    let mut sections_ui = |ui: &mut Ui| {
+        for (index, title) in &sections {
+            let button = ui.selectable_value(&mut page, *index, title.as_str());
+            if compact && button.clicked() {
+                ui.close()
+            }
+            if *index == 3 {
+                button.on_hover_text("Redirects, cookies and TLS verification");
+            }
+        }
+    };
+    if compact {
+        let title = sections
+            .iter()
+            .find(|(i, _)| *i == current)
+            .map_or("Request", |(_, s)| s.as_str());
+        bar.menu_button(format!("{title}  ▼"), |ui| {
+            sections_ui(ui);
+            if !busy {
+                ui.separator();
+                if ui.button("Send and download response…").clicked() {
+                    controls.download = true;
+                    download = true;
+                    ui.close();
+                }
+            }
+        });
+    } else {
+        sections_ui(&mut bar);
+        let reserve = if page < 2 { 115. } else { 0. };
+        let hint =
+            "Choose a new file, then send. Saves the original bytes, including any sensitive data.";
+        if !busy
+            && bar.available_width() > reserve + 225.
+            && bar
+                .small_button("Send and download response…")
+                .on_hover_text(hint)
+                .clicked()
+        {
+            download = true;
+            controls.download = true;
+        }
     }
     #[cfg(feature = "review")]
     if std::env::var("KITE_SCENE").is_ok_and(|s| s.starts_with("body-")) {
@@ -223,7 +274,7 @@ pub(super) fn editor(
     ) {
         page = 3;
     }
-    ui.data_mut(|d| d.insert_temp(section, page));
+    controls.section = Some(page);
     let params = page == 1;
     let fixed = if params {
         readonly
@@ -258,6 +309,9 @@ pub(super) fn editor(
         ScrollArea::vertical()
             .id_salt("request-tls")
             .show(ui, |ui| {
+                changed |= super::auth_ui::behavior(ui, draft, entry.is_some(), true);
+                ui.separator();
+                ui.strong("TLS security");
                 changed |= controls.edit(ui, &mut draft.tls, profile.tls.as_deref(), true);
             });
     } else if page == 2 {
@@ -293,7 +347,7 @@ pub(super) fn editor(
                 .on_hover_text(if busy {
                     "Esc".to_owned()
                 } else {
-                    format!("{SEND_KEY} · Right-click to send and save")
+                    format!("{SEND_KEY} · Right-click to download the response")
                 })
                 .clicked(),
         save_clicked,
@@ -379,7 +433,8 @@ fn grid(
                 }
             } else {
                 let mut on = enabled;
-                ui.place(check, Checkbox::without_text(&mut on));
+                ui.place(check, Checkbox::without_text(&mut on))
+                    .on_hover_text("Include this header when sending");
                 changed |= on != enabled;
                 h.disabled = !on;
             }
@@ -476,7 +531,10 @@ fn parameters(ui: &mut Ui, d: &mut Draft, add: bool) -> bool {
                     ui.end_row();
                     for (i, p) in d.params.iter_mut().enumerate() {
                         let mut enabled = !p.disabled;
-                        changed |= ui.add(Checkbox::without_text(&mut enabled)).changed();
+                        changed |= ui
+                            .add(Checkbox::without_text(&mut enabled))
+                            .on_hover_text("Include this parameter in the URL")
+                            .changed();
                         p.disabled = !enabled;
                         let key = ui.add(
                             TextEdit::singleline(&mut p.key)
@@ -491,7 +549,7 @@ fn parameters(ui: &mut Ui, d: &mut Draft, add: bool) -> bool {
                         let mut equal = p.value.is_some();
                         if ui
                             .add(Checkbox::without_text(&mut equal))
-                            .on_hover_text("Include equals sign")
+                            .on_hover_text("Include an equals sign, even when the value is empty")
                             .changed()
                         {
                             p.value = equal.then(String::new);

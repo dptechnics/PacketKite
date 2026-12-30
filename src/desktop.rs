@@ -120,7 +120,7 @@ struct Tab {
     settings: Option<PathBuf>,
     panel: settings::PanelState,
     unavailable: bool,
-    headers: bool,
+    response_view: response::View,
     page: usize,
     started: bool,
     save_as: bool,
@@ -139,7 +139,7 @@ impl Tab {
         self.reading = None;
         self.reply = None;
         self.page = 0;
-        self.headers = false;
+        self.response_view = Default::default();
         let plan = match target.as_mut() {
             Some((f, id)) => f.plan(*id),
             None => packetkite::access::Pending::capture(&self.draft, &Default::default(), &[]),
@@ -181,7 +181,10 @@ impl Tab {
         let popup = Popup::is_any_open(&ctx) || modal;
         let shortcut = !popup && ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         let c = colors(ui);
-        let side = layout.side;
+        let side = layout.side && ui.available_width() >= 680.;
+        if layout.side && !side {
+            ui.weak("Stacked to fit. Hide the sidebar or widen the window for side by side.");
+        }
         let space = if side {
             ui.available_width()
         } else {
@@ -565,11 +568,18 @@ impl Desktop {
                             .as_ref()
                             .and_then(|(p, id)| store.docs.get(p)?.edits.get(id))
                             .unwrap_or(&t.draft);
-                        ui.label(if d.redirects {
-                            "Follow redirects"
-                        } else {
-                            "Redirects off"
-                        });
+                        if t.settings.is_none() && d.socket.is_none() {
+                            ui.label(if !d.redirects {
+                                "Redirects off"
+                            } else if matches!(d.method.as_str(), "GET" | "HEAD")
+                                && d.body.is_none()
+                            {
+                                "Redirects on"
+                            } else {
+                                "Redirects require review"
+                            })
+                            .on_hover_text("Change redirect behavior in the request Settings tab.");
+                        }
                     });
                 });
             });

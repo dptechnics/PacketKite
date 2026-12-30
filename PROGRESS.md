@@ -1,5 +1,19 @@
 # PacketKite handoff
 
+## Desktop usability review
+
+[Findings, release measurements and captures](measurements/UX_REVIEW.md).
+Request Settings now includes redirects, cookie handling and TLS. New
+Cookies and Timing views use bounded live metadata. The request editor
+keeps its selection across layout switches. Added shortcut discovery,
+URL selection, compact controls and clearer save and download labels.
+
+Windows x64 software release, formatting and all-target Clippy passed.
+Locked tests passed 167 software and 166 Glow, seven opt-in cases skipped
+per backend. Six offline exports passed. Native loopback checks covered
+response inspection, resize, five windows, WebSocket send and restart.
+Release gates in the decision review remain open.
+
 ## Script notice
 
 The owner requested a non-blocking warning in place of the explicit

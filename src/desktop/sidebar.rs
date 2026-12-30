@@ -146,7 +146,15 @@ impl Desktop {
                     }
                     ui.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
                     ui.menu_button("File", |ui| {
-                        if ui.button("New request").clicked() {
+                        if ui
+                            .add(Button::new("New request").shortcut_text(
+                                ui.ctx().format_shortcut(&KeyboardShortcut::new(
+                                    Modifiers::COMMAND,
+                                    Key::N,
+                                )),
+                            ))
+                            .clicked()
+                        {
                             self.tabs.push(Tab::temporary());
                             self.current = self.tabs.len() - 1;
                             ui.close()
@@ -159,7 +167,15 @@ impl Desktop {
                             self.chooser(&ctx, None, None);
                             ui.close()
                         }
-                        if ui.button("Open collection…").clicked() {
+                        if ui
+                            .add(Button::new("Open collection…").shortcut_text(
+                                ui.ctx().format_shortcut(&KeyboardShortcut::new(
+                                    Modifiers::COMMAND,
+                                    Key::O,
+                                )),
+                            ))
+                            .clicked()
+                        {
                             self.pick(&ctx, false);
                             ui.close()
                         }
@@ -172,7 +188,13 @@ impl Desktop {
                             ui.close()
                         }
                         let tab = &self.tabs[self.current];
-                        if tab.pending.is_none() && ui.button("Save").clicked() {
+                        if tab.pending.is_none()
+                            && ui
+                                .add(Button::new("Save").shortcut_text(ui.ctx().format_shortcut(
+                                    &KeyboardShortcut::new(Modifiers::COMMAND, Key::S),
+                                )))
+                                .clicked()
+                        {
                             if let Some(p) = tab
                                 .settings
                                 .as_ref()
@@ -186,7 +208,14 @@ impl Desktop {
                             }
                             ui.close()
                         }
-                        if ui.button("Close tab").clicked() {
+                        if ui
+                            .add(
+                                Button::new("Close tab").shortcut_text(ui.ctx().format_shortcut(
+                                    &KeyboardShortcut::new(Modifiers::COMMAND, Key::W),
+                                )),
+                            )
+                            .clicked()
+                        {
                             self.request_close(self.current, s, &ctx);
                             ui.close()
                         }
@@ -196,13 +225,21 @@ impl Desktop {
                         }
                     });
                     ui.menu_button("Edit", |ui| {
-                        if ui.button("Find request…").clicked() {
+                        if ui
+                            .add(Button::new("Find request…").shortcut_text(
+                                ui.ctx().format_shortcut(&KeyboardShortcut::new(
+                                    Modifiers::COMMAND,
+                                    Key::P,
+                                )),
+                            ))
+                            .clicked()
+                        {
                             self.find();
                             ui.close()
                         }
                         if let Some((path, id)) = &self.tabs[self.current].key
                             && s.docs[path].changed(*id)
-                            && ui.button("Review unsaved changes…").clicked()
+                            && ui.button("Close and review changes…").clicked()
                         {
                             self.request_close(self.current, s, &ctx);
                             ui.close()
@@ -246,6 +283,33 @@ impl Desktop {
                         }
                     });
                     ui.menu_button("Help", |ui| {
+                        ui.menu_button("Keyboard shortcuts", |ui| {
+                            Grid::new("shortcut-reference").show(ui, |ui| {
+                                for (name, key) in [
+                                    ("New request", Key::N),
+                                    ("Open collection", Key::O),
+                                    ("Find request", Key::P),
+                                    ("Select URL", Key::L),
+                                    ("Send HTTP request", Key::Enter),
+                                    ("Save", Key::S),
+                                    ("Close tab", Key::W),
+                                ] {
+                                    ui.label(name);
+                                    ui.monospace(ctx.format_shortcut(&KeyboardShortcut::new(
+                                        Modifiers::COMMAND,
+                                        key,
+                                    )));
+                                    ui.end_row();
+                                }
+                                ui.label("Cancel HTTP request");
+                                ui.monospace("Esc");
+                                ui.end_row();
+                                ui.label("Next tab");
+                                ui.monospace("Ctrl+Tab");
+                                ui.end_row();
+                            });
+                        });
+
                         if ui.button("Check for updates").clicked() {
                             s.updates.request(&ctx, true);
                             ui.close()

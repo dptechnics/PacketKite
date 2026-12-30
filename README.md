@@ -92,7 +92,7 @@ sending or saving a URL change. Unrelated edits leave the URL intact.
 ## HTTPS and client certificates
 
 Open Collection settings → TLS to choose trust roots, protocol bounds
-and a client identity. A request's TLS tab inherits each setting separately.
+and a client identity. The TLS section in request Settings inherits each option separately.
 Use Reset override for a single field or Reset overrides for all fields.
 Temporary tabs start with the built-in defaults.
 
@@ -148,12 +148,12 @@ can override the nearest setting under Authorization. No Auth stops
 inheritance and still allows cookies. Basic, Bearer, API Key and Digest
 support templates. Temporary requests use their own explicit settings.
 Use HTTPS. Query API keys may appear in server and proxy logs.
-Redirects default to off. Follow redirects allows up to five GET or HEAD
+Redirects default to off. In request Settings, **Follow redirects** allows up to five GET or HEAD
 hops. Review blocked redirects manually, especially for credentialed sends.
 
 Collection settings → Cookies shows the shared in-memory jar. Hold to
 reveal a value, remove entries individually or clear the jar. Disabling it
-pauses sending and receiving. Bypass cookies applies to one request.
+pauses sending and receiving. Turn off **Use collection cookies** in request Settings to skip the jar for that request.
 Explicit Cookie headers are separate. Remove conflicting headers or
 disable the corresponding automatic mechanism. All jars expire at exit.
 
@@ -259,7 +259,7 @@ The response toolbar switches views without another Send. Use **Find**
 to search original bytes. Right-click a JSON tree row to copy a pointer
 or a value. **Save original** preserves content encoding. **Save display**
 saves the active formatted or decoded text. For large or private responses,
-right-click **Send** and choose **Send and save original** before sending.
+right-click **Send** and choose **Send and download response** before sending.
 This explicitly writes the result, including any secrets echoed by a server.
 Choose a new filename. Interrupted downloads cannot be published as complete.
 
@@ -362,6 +362,26 @@ data and personal information can evade detection. See the
 Each window can show multiple collections and request tabs. Each tab can run one exchange. File edits cover methods, string and structured URLs, query rows and headers. Unsupported request bodies, unresolved variables and unsupported authentication block dispatch. Postman scripts and tests stay in the file and never run. Select Learn more beside the warning for details. Send and Connect need no script confirmation. Response previews retain up to 512 KiB each within a shared 8 MiB budget. Raw and Hex views use 16 KiB pages.
 
 [Measurements and captures](measurements/README.md) · [Architecture](ARCHITECTURE.md) · [Milestones](PROGRESS.md)
+
+## Editor shortcuts and response details
+
+Open **Help → Keyboard shortcuts** for the current platform. Use Ctrl+L
+(Cmd+L on macOS) to select the request URL. Paste a replacement and
+press Ctrl+Enter (Cmd+Enter) to send. Esc cancels an active HTTP request.
+Use **Settings** for redirects, collection cookies and TLS. **Send body**
+lets you omit a body while keeping it editable.
+
+In a narrow request pane, select the current section name to switch
+sections. Widen the window or hide the sidebar to restore side by side
+if the panels temporarily stack. The selected section follows its tab.
+
+**Cookies** shows names and security flags from the final response.
+This view hides values and does not indicate whether a cookie was
+accepted. Collection settings → Cookies shows the active jar.
+**Timing** shows the time to the final headers, the remaining time
+and the total. The first interval includes any redirects. The second
+includes response processing and file writes. Restored results keep
+total elapsed time only. Switching views does not resend a request.
 
 ## WebSocket smoke check
 

@@ -253,21 +253,26 @@ impl Collection {
             let available = (ui.available_width() - reserved).max(100.);
             let (r, response) = ui.allocate_exact_size(vec2(available, 20.), Sense::hover());
             let p = ui.painter().with_clip_rect(r);
-            let prefix = trail.strip_suffix(name).unwrap_or("");
-            let w = p
-                .text(
-                    r.left_center(),
-                    Align2::LEFT_CENTER,
-                    prefix,
-                    FontId::proportional(13.),
-                    c.muted,
-                )
-                .width();
-            p.text(
-                r.left_center() + vec2(w, 0.),
-                Align2::LEFT_CENTER,
-                name,
+            let name_galley = p.layout_no_wrap(
+                name.clone(),
                 FontId::new(14., FontFamily::Name("heading".into())),
+                c.ink,
+            );
+            let prefix = trail.strip_suffix(name).unwrap_or("");
+            let path = p.layout_no_wrap(prefix.into(), FontId::proportional(13.), c.muted);
+            let shown = if path.size().x + name_galley.size().x <= available {
+                path
+            } else if available - name_galley.size().x >= 42. {
+                p.layout_no_wrap("…  /  ".into(), FontId::proportional(13.), c.muted)
+            } else {
+                p.layout_no_wrap(String::new(), FontId::proportional(13.), c.muted)
+            };
+            let left = r.left_center();
+            let w = shown.size().x;
+            p.galley(left - vec2(0., shown.size().y / 2.), shown, c.muted);
+            p.galley(
+                left + vec2(w, -name_galley.size().y / 2.),
+                name_galley,
                 c.ink,
             );
             response.on_hover_text(trail);

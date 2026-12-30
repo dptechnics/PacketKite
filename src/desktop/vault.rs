@@ -393,7 +393,7 @@ impl Tab {
                 Some(
                     tokio::task::spawn_blocking(|| {
                         rfd::FileDialog::new()
-                            .set_title("Send and save original response · choose a new file")
+                            .set_title("Download response · choose a new file before sending")
                             .set_file_name("response.bin")
                             .save_file()
                     })

@@ -102,7 +102,38 @@ impl std::fmt::Debug for Reply {
     }
 }
 
+/// Live response metadata only. Cookie values are never retained here.
+/// Neither this snapshot nor its timing breakdown is persisted in Previous.
+pub struct ResponseDetails {
+    /// Time from the start of the exchange to the final response headers.
+    pub headers_after: Duration,
+    pub cookie_count: usize,
+    pub cookies: Vec<CookieSummary>,
+}
+pub struct CookieSummary {
+    pub name: String,
+    pub secure: bool,
+    pub http_only: bool,
+}
+impl ResponseDetails {
+    fn observe_cookie(&mut self, value: &hyper::header::HeaderValue) {
+        self.cookie_count += 1;
+        if self.cookies.len() >= 64 || value.as_bytes().len() > 4096 {
+            return;
+        }
+        if let Ok(line) = value.to_str()
+            && let Ok(cookie) = cookie_store::RawCookie::parse(line)
+        {
+            self.cookies.push(CookieSummary {
+                name: cookie.name().chars().take(128).collect(),
+                secure: cookie.secure() == Some(true),
+                http_only: cookie.http_only() == Some(true),
+            });
+        }
+    }
+}
 pub struct Reply {
+    pub details: Option<ResponseDetails>,
     pub redirects: u8,
     pub spool: Option<Arc<crate::body::store::Spool>>,
     pub saved: bool,
@@ -220,6 +251,7 @@ impl Previous {
             _ => return Err("Unknown HTTP version".into()),
         };
         Ok(Reply {
+            details: None,
             redirects: 0,
             spool: None,
             saved: false,
@@ -316,7 +348,13 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
         tokio::time::timeout_at(deadline, hops::run(plan, roots))
             .await
             .map_err(|_| "Timed out waiting for response")??;
+    let mut details = ResponseDetails {
+        headers_after: start.elapsed(),
+        cookie_count: 0,
+        cookies: vec![],
+    };
     let mut reply = Reply {
+        details: None,
         redirects,
         spool: None,
         saved: false,
@@ -340,6 +378,9 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
     };
     for (name, value) in response.headers() {
         use std::fmt::Write;
+        if name == hyper::header::SET_COOKIE {
+            details.observe_cookie(value);
+        }
         if matches!(
             name.as_str(),
             "cookie"
@@ -359,6 +400,7 @@ async fn exchange(plan: Plan, roots: RootCertStore) -> Result<Reply, String> {
             value.to_str().unwrap_or("[binary value]")
         );
     }
+    reply.details = Some(details);
     reply.sensitive |= hops::sensitive(&reply.headers);
     let mut writer = crate::body::store::Writer::default();
     let mut tail = Vec::new();

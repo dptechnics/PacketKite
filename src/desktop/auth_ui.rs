@@ -94,7 +94,7 @@ pub(super) fn preview(ui: &mut Ui, a: &Auth, source: &str) {
 }
 pub(super) fn request(ui: &mut Ui, d: &mut Draft, p: &Profile, at: &[usize]) -> bool {
     let mut a = d.auth.as_deref().cloned().unwrap_or_default();
-    let mut changed = form(ui, &mut a);
+    let changed = form(ui, &mut a);
     let (effective, source) = p.effective(at, &a);
     preview(ui, effective, &source);
     for h in d.headers.iter().filter(|h| !h.disabled) {
@@ -113,18 +113,35 @@ pub(super) fn request(ui: &mut Ui, d: &mut Draft, p: &Profile, at: &[usize]) -> 
             ui.weak("Manual Cookie blocks sending if the jar also matches.");
         }
     }
-    ui.horizontal_wrapped(|ui| {
-        changed |= ui
-            .checkbox(&mut d.bypass, "Bypass cookies")
-            .on_hover_text("Skip both sending and receiving automatic cookies")
-            .changed();
-        changed |= ui
-            .checkbox(&mut d.redirects, "Follow redirects")
-            .on_hover_text("GET and HEAD only, up to five hops")
-            .changed();
-    });
+    let cookie_change = d.socket.is_some() && behavior(ui, d, true, false);
     if changed {
         d.auth = (!a.kind.is_empty()).then(|| Box::new(a))
+    }
+    changed || cookie_change
+}
+pub(super) fn behavior(ui: &mut Ui, d: &mut Draft, collection: bool, http: bool) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        if collection {
+            let mut use_jar = !d.bypass;
+            if ui
+                .checkbox(&mut use_jar, "Use collection cookies")
+                .on_hover_text("Send and store cookies when enabled in Collection settings.")
+                .changed()
+            {
+                d.bypass = !use_jar;
+                changed = true;
+            }
+        }
+        if http {
+            changed |= ui
+                .checkbox(&mut d.redirects, "Follow redirects")
+                .on_hover_text("Up to five redirects for GET or HEAD without a request body.")
+                .changed();
+        }
+    });
+    if http && d.redirects && (!matches!(d.method.as_str(), "GET" | "HEAD") || d.body.is_some()) {
+        ui.weak("Redirects pause for review unless you send GET or HEAD without a body.");
     }
     changed
 }

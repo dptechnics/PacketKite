@@ -93,6 +93,8 @@ pub(super) fn password_id(p: &Policy) -> String {
 
 #[derive(Default)]
 pub(super) struct Controls {
+    /// Keep the selected request section with its tab across panel changes.
+    pub section: Option<u8>,
     pub body: super::body_ui::Editor,
     pub download: bool,
     pub owner: PathBuf,
@@ -260,7 +262,11 @@ impl Controls {
                 } else {
                     "Per-request overrides"
                 });
-                if ui.button("Reset overrides").clicked() {
+                if ui
+                    .add_enabled(slot.is_some(), Button::new("Reset overrides"))
+                    .on_disabled_hover_text("This request already inherits all TLS settings.")
+                    .clicked()
+                {
                     p = Policy {
                         extra: p.extra.clone(),
                         ..Default::default()

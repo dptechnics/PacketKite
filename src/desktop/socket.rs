@@ -211,8 +211,13 @@ impl PanelState {
                     if ui.button(&m.name).clicked() {
                         self.composer = m.clone()
                     }
-                    ui.checkbox(&mut m.on_connect, "On connect");
-                    ui.checkbox(&mut m.on_reconnect, "On reconnect");
+                    ui.checkbox(&mut m.on_connect, "On connect").on_hover_text(
+                        "Automatically send this message after a manual connection.",
+                    );
+                    ui.checkbox(&mut m.on_reconnect, "On reconnect")
+                        .on_hover_text(
+                            "Automatically send this message after a lost connection recovers.",
+                        );
                     if ui
                         .small_button("Replace")
                         .on_hover_text("Replace with composer")
@@ -257,7 +262,8 @@ impl PanelState {
         } else {
             if c.protocol == "socket.io" {
                 line(ui, "Event", &mut m.event);
-                ui.checkbox(&mut m.ack, "Request acknowledgement");
+                ui.checkbox(&mut m.ack, "Request acknowledgement")
+                    .on_hover_text("Ask the server to acknowledge this Socket.IO event.");
                 ui.label("Attachments · one hex payload per line");
                 ui.text_edit_multiline(&mut m.attachment);
                 ui.label("Arguments as a JSON array");
@@ -362,7 +368,8 @@ impl PanelState {
         };
         ui.horizontal_wrapped(|ui| {
             ui.heading("Timeline");
-            ui.checkbox(&mut c.controls, "Control");
+            ui.checkbox(&mut c.controls, "Control frames")
+                .on_hover_text("Show protocol messages such as ping and pong.");
             ui.checkbox(&mut c.scroll, "Auto-scroll");
             if ui.button("Clear").clicked() {
                 h.rows.clear();
@@ -598,7 +605,14 @@ impl Tab {
                         let mut remove = None;
                         for (i, h) in d.headers.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut h.disabled, "Off");
+                                let mut include = !h.disabled;
+                                if ui
+                                    .checkbox(&mut include, "On")
+                                    .on_hover_text("Include this header when connecting")
+                                    .changed()
+                                {
+                                    h.disabled = !include
+                                }
                                 ui.add(TextEdit::singleline(&mut h.key).desired_width(110.));
                                 ui.add(TextEdit::singleline(&mut h.value).desired_width(155.));
                                 if ui.small_button("×").clicked() {

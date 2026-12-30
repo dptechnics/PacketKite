@@ -198,11 +198,11 @@ impl PanelState {
                     ui.ctx().request_repaint();
                 }
                 ui.checkbox(&mut self.keep, "Keep log")
-                    .on_hover_text("This window only. Stops at 256. Up to 32 headers and 8 KiB request text. Sensitive content omitted.");
-                clear = ui.button("Clear log").clicked();
+                    .on_hover_text("Record future HTTP requests in this window until it closes. Stops at 256 entries. Review redacted data before sharing.");
+                clear = ui.add_enabled(!rows.is_empty(),Button::new("Clear log")).on_disabled_hover_text("The log is empty.").clicked();
                 let ready = rows.iter().any(|(_, e)| e.result.get().is_some());
                 let button = ui.add_enabled(ready && self.exporting.is_none(), Button::new("Export HAR…"));
-                if button.on_hover_text("Export completed entries. Review before sharing. Bodies may contain sensitive data.").clicked() {
+                if button.on_disabled_hover_text(if self.exporting.is_some(){"Export in progress."}else if !self.keep && rows.is_empty(){"Enable Keep log and send a request before exporting."}else{"Waiting for a completed request."}).on_hover_text("Export completed entries. Review before sharing. Bodies may contain sensitive data.").clicked() {
                     let complete = rows.iter().filter(|(_, e)| e.result.get().is_some())
                         .map(|(s, _)| Arc::clone(s)).collect();
                     self.notice.clear();

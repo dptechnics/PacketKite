@@ -762,3 +762,19 @@ selected requests and response examples without changing the source.
 The response worker retains bounded context around the visible 16 KiB
 window for highlighting. Byte offsets for selection and copying stay
 relative to the original source. UTF-16 context uses complete code units.
+
+## Live HTTP response views
+
+Each tab keeps its request section with its editor controls so replacing
+the surrounding panel during resize does not reset the selection. The
+layout preference is independent of the current available width.
+
+The transport snapshots the elapsed interval to the final headers. The
+existing total includes receipt and processing of the response. The
+Timing view computes the difference without inferring DNS or TCP phases.
+Before header redaction, the worker extracts at most 64 Set-Cookie names
+and Secure and HttpOnly flags, ignoring headers over 4 KiB and limiting
+names to 128 characters. This summary excludes values. It belongs to the
+live Reply, separate from the cookie jar. Previous, HAR and session
+serialization do not receive those fields. Switching response views
+reads the existing reply without scheduling another send.

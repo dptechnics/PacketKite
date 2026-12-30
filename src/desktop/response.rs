@@ -1,6 +1,94 @@
 use super::{Tab, style::*};
 use egui::*;
 
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+pub(super) enum View {
+    #[default]
+    Body,
+    Headers,
+    Cookies,
+    Timing,
+}
+
+fn received_at(timestamp: u64) -> String {
+    i64::try_from(timestamp)
+        .ok()
+        .and_then(|n| time::OffsetDateTime::from_unix_timestamp(n).ok())
+        .map_or_else(
+            || "Time unavailable".into(),
+            |t| {
+                format!(
+                    "{} {:02}:{:02}:{:02} UTC",
+                    t.date(),
+                    t.hour(),
+                    t.minute(),
+                    t.second()
+                )
+            },
+        )
+}
+
+fn timing(ui: &mut Ui, r: &packetkite::transport::Reply) {
+    let ms = |t: std::time::Duration| format!("{:.2} ms", t.as_secs_f64() * 1000.);
+    ScrollArea::vertical().id_salt("timing").show(ui, |ui| {
+        ui.label(format!(
+            "Response headers received at {}",
+            received_at(r.timestamp)
+        ));
+        if let Some(details) = &r.details {
+            ui.label(format!(
+                "Time to final headers   {}",
+                ms(details.headers_after)
+            ))
+            .on_hover_text(
+                "Includes connection setup, uploads, authentication challenges and redirects.",
+            );
+            ui.label(format!(
+                "After headers   {}",
+                ms(r.elapsed.saturating_sub(details.headers_after))
+            ))
+            .on_hover_text("Includes reading the response body and finishing any file writes.");
+            if r.redirects > 0 {
+                ui.label(format!("Redirects followed   {}", r.redirects));
+            }
+        } else {
+            ui.weak("Only total time is saved between sessions.");
+        }
+        ui.strong(format!("Total   {}", ms(r.elapsed)));
+    });
+}
+
+fn cookies(ui: &mut Ui, r: &packetkite::transport::Reply, collection: bool) {
+    let Some(d) = &r.details else {
+        ui.weak("Cookie details are not saved between sessions.");
+        return;
+    };
+    if d.cookie_count == 0 {
+        ui.weak("The final response contained no Set-Cookie headers.");
+        return;
+    }
+    ScrollArea::vertical().id_salt("response-cookies").show(ui,|ui|{
+        if collection {
+            ui.weak("Values are hidden. See Collection settings → Cookies for stored cookies.");
+        }else{
+            ui.weak("Values are hidden. Temporary requests do not store cookies.");
+        }
+        for cookie in &d.cookies{
+            ui.horizontal_wrapped(|ui|{
+                ui.monospace(&cookie.name);
+                if cookie.secure {ui.weak("Secure");}
+                if cookie.http_only {ui.weak("HttpOnly");}
+            });
+        }
+        if d.cookies.len()!=d.cookie_count {
+            ui.weak(format!(
+                "Showing {} of {} Set-Cookie headers. Up to 64 cookies of 4 KiB each can be displayed.",
+                d.cookies.len(),d.cookie_count
+            ));
+        }
+    });
+}
+
 impl Tab {
     pub(super) fn result(&mut self, ui: &mut Ui) {
         let c = colors(ui);
@@ -77,6 +165,10 @@ impl Tab {
                         "Press Esc to cancel.".into()
                     }
                 }
+            } else if self.previous.is_some() {
+                "Loading the saved preview without sending a request.".into()
+            } else if self.key.is_some() || !self.draft.url.trim().is_empty() {
+                format!("Click Send or press {SEND_KEY}.")
             } else {
                 format!("Enter a URL and press {SEND_KEY} to send.")
             };
@@ -110,57 +202,67 @@ impl Tab {
                 return;
             }
         };
-        let mut meta = ui.new_child(
-            UiBuilder::new()
-                .max_rect(bar.with_min_x(bar.left() + 86.))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        meta.spacing_mut().item_spacing.x = 12.;
-        meta.colored_label(c.muted, format!("{} B", r.bytes));
-        meta.colored_label(c.muted, format!("{} ms", r.elapsed.as_millis()));
-        let status = if r.status.is_success() {
-            c.accent
-        } else {
-            ui.visuals().warn_fg_color
-        };
-        let full = r.status.to_string();
-        let font = FontId::new(14., FontFamily::Name("heading".into()));
-        let mut text = meta
-            .painter()
-            .layout_no_wrap(full.clone(), font.clone(), status);
-        if text.size().x + 180. > meta.available_width() {
-            text = meta
-                .painter()
-                .layout_no_wrap(r.status.as_u16().to_string(), font, status);
-        }
-        let (badge, tip) = meta.allocate_exact_size(vec2(text.size().x + 16., 24.), Sense::hover());
-        tip.on_hover_text(full);
-        meta.painter().rect_filled(
-            badge,
-            5.,
-            if r.status.is_success() {
-                c.selected
-            } else {
-                c.table
-            },
-        );
-        meta.painter()
-            .galley(badge.center() - text.size() / 2., text, status);
-        if let Some(t) = &r.tls {
-            meta.label(
-                t.protocol
-                    .map_or_else(|| "TLS unknown".into(), |v| format!("{v:?}")),
-            )
-            .on_hover_ui(|ui| {
-                ui.label(format!(
-                    "Cipher {:?}\nGroup {:?}\nPeer certificates {}",
-                    t.cipher,
-                    t.group,
-                    t.chain.len()
-                ));
+        if bar.width() < 460. {
+            ui.horizontal_wrapped(|ui| {
+                ui.strong(r.status.to_string());
+                ui.label(format!("{:?}", r.version));
+                ui.label(format!("{} ms", r.elapsed.as_millis()));
+                ui.label(format!("{} B", r.bytes));
             });
+        } else {
+            let mut meta = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(bar.with_min_x(bar.left() + 86.))
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            meta.spacing_mut().item_spacing.x = 12.;
+            meta.colored_label(c.muted, format!("{} B", r.bytes));
+            meta.colored_label(c.muted, format!("{} ms", r.elapsed.as_millis()));
+            let status = if r.status.is_success() {
+                c.accent
+            } else {
+                ui.visuals().warn_fg_color
+            };
+            let full = r.status.to_string();
+            let font = FontId::new(14., FontFamily::Name("heading".into()));
+            let mut text = meta
+                .painter()
+                .layout_no_wrap(full.clone(), font.clone(), status);
+            if text.size().x + 180. > meta.available_width() {
+                text = meta
+                    .painter()
+                    .layout_no_wrap(r.status.as_u16().to_string(), font, status);
+            }
+            let (badge, tip) =
+                meta.allocate_exact_size(vec2(text.size().x + 16., 24.), Sense::hover());
+            tip.on_hover_text(full);
+            meta.painter().rect_filled(
+                badge,
+                5.,
+                if r.status.is_success() {
+                    c.selected
+                } else {
+                    c.table
+                },
+            );
+            meta.painter()
+                .galley(badge.center() - text.size() / 2., text, status);
+            if let Some(t) = &r.tls {
+                meta.label(
+                    t.protocol
+                        .map_or_else(|| "TLS unknown".into(), |v| format!("{v:?}")),
+                )
+                .on_hover_ui(|ui| {
+                    ui.label(format!(
+                        "Cipher {:?}\nGroup {:?}\nPeer certificates {}",
+                        t.cipher,
+                        t.group,
+                        t.chain.len()
+                    ));
+                });
+            }
+            meta.colored_label(c.muted, format!("{:?}", r.version));
         }
-        meta.colored_label(c.muted, format!("{:?}", r.version));
         if let Some(error) = &r.interrupted {
             ui.colored_label(ui.visuals().error_fg_color, error);
         }
@@ -175,6 +277,7 @@ impl Tab {
         }
         if r.omitted {
             ui.weak("Previous result · Headers and body omitted for privacy");
+            timing(ui, r);
             return;
         }
         if r.sensitive {
@@ -183,20 +286,27 @@ impl Tab {
         ui.horizontal_wrapped(|ui| {
             if self.previous.is_some() {
                 ui.colored_label(c.accent, "Previous result")
-                    .on_hover_text(format!("Received at {} s since Unix epoch", r.timestamp));
+                    .on_hover_text(received_at(r.timestamp));
             }
-            if r.tls.is_some() || r.history.is_some() {
-                ui.toggle_value(&mut self.inspector.open, "TLS");
-            }
-            for (headers, label) in [(false, "Body"), (true, "Headers")] {
+            for (view, label) in [
+                (View::Body, "Body"),
+                (View::Headers, "Headers"),
+                (View::Cookies, "Cookies"),
+                (View::Timing, "Timing"),
+            ] {
                 if ui
-                    .selectable_label(!self.inspector.open && self.headers == headers, label)
+                    .selectable_label(!self.inspector.open && self.response_view == view, label)
                     .clicked()
                 {
-                    self.headers = headers;
+                    self.response_view = view;
                     self.inspector.open = false;
                     self.page = 0;
                 }
+            }
+            if (r.tls.is_some() || r.history.is_some())
+                && ui.selectable_label(self.inspector.open, "TLS").clicked()
+            {
+                self.inspector.open = true;
             }
             if r.bytes > r.retained() {
                 if r.preview.len() == super::transport::PREVIEW {
@@ -213,21 +323,15 @@ impl Tab {
             self.inspector.show(ui, r.history.as_ref());
             return;
         }
-        if !self.headers {
-            self.viewer.show(ui, r);
-            return;
+        match self.response_view {
+            View::Body => return self.viewer.show(ui, r),
+            View::Cookies => return cookies(ui, r, self.key.is_some()),
+            View::Timing => return timing(ui, r),
+            View::Headers => {}
         }
-        let bytes = if self.headers {
-            r.headers.as_bytes()
-        } else {
-            &r.preview
-        };
+        let bytes = r.headers.as_bytes();
         if bytes.is_empty() {
-            ui.weak(if !self.headers && r.bytes > 0 {
-                "Body preview unavailable"
-            } else {
-                "Empty response"
-            });
+            ui.weak("No response headers.");
             return;
         }
         let pages = bytes.len().div_ceil(8192);
@@ -251,7 +355,7 @@ impl Tab {
         }
         ui.add_space(6.);
         ScrollArea::both()
-            .id_salt(("preview", self.headers, self.page))
+            .id_salt(("response-headers", self.page))
             .show(ui, |ui| {
                 let page = String::from_utf8_lossy(
                     &bytes[8192 * self.page..bytes.len().min((self.page + 1) * 8192)],

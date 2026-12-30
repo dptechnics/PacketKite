@@ -341,7 +341,15 @@ impl Editor {
                 if !matches!(b.mode, Mode::File | Mode::Form | Mode::Multipart) {
                     ui.weak(format!("{size} B template"));
                 }
-                changed |= ui.checkbox(&mut b.disabled, "Disabled").changed();
+                let mut include = !b.disabled;
+                if ui
+                    .checkbox(&mut include, "Send body")
+                    .on_hover_text("Turn off to keep this draft without sending its contents.")
+                    .changed()
+                {
+                    b.disabled = !include;
+                    changed = true;
+                }
             }
         });
         if next != b.mode {
@@ -470,7 +478,11 @@ impl Editor {
                     ui.horizontal(|ui| {
                         if !single {
                             let mut on = !row.disabled;
-                            if ui.checkbox(&mut on, "").changed() {
+                            if ui
+                                .checkbox(&mut on, "")
+                                .on_hover_text("Include this field in the request body")
+                                .changed()
+                            {
                                 row.disabled = !on;
                                 changed = true
                             }
