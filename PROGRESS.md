@@ -1,5 +1,16 @@
 # PacketKite handoff
 
+## Beta.2 release
+
+Published [v0.1.0-beta.2](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.2)
+as Latest from 78dab12. All seven [workflow jobs](https://github.com/dptechnics/PacketKite/actions/runs/52933980702)
+passed, including the Windows MSI upgrade, repair and removal. Both
+renderer suites together passed 335 tests on Windows and 333 each on
+macOS and the two Linux architectures. All nine assets passed provenance
+verification. The downloaded set matched the eight manifest entries,
+416 tracked source paths and 503 portable files compared with the MSI.
+The portable upgrade preserved the collection and index.
+
 ## Beta.2 preparation
 
 [Hosted validation](https://github.com/dptechnics/PacketKite/actions/workflows/native.yml)

@@ -4,20 +4,39 @@ PacketKite is a native Rust desktop client for HTTP, WebSocket and
 Socket.IO. Open a Postman Collection v2.1 or OpenAPI 3 file, edit requests
 and inspect responses without an account or a browser runtime.
 
-**Windows x64 · v0.1.0-beta.1** &nbsp; [Download MSI](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.1/packetkite-0.1.0-beta.1-windows-x86_64.msi) · [Portable ZIP](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.1/packetkite-0.1.0-beta.1-windows-x86_64.zip) · [Release notes and checksums](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.1)
+## Download v0.1.0-beta.2
+
+| Platform | Downloads |
+| --- | --- |
+| Windows x64 | [MSI installer](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-windows-x86_64.msi) · [Portable ZIP](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-windows-x86_64.zip) |
+| Linux x64 | [DEB](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-x86_64.deb) · [RPM](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-x86_64.rpm) · [AppImage](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-x86_64.AppImage) |
+| Linux ARM64 | [DEB](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-aarch64.deb) · [tar.gz](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-aarch64.tar.gz) |
+
+[Release notes](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.2) · [SHA256SUMS](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/SHA256SUMS) · [Source ZIP](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-source.zip) · [Verify a download](#verify-a-download)
 
 ![PacketKite in dark mode showing a GET request for weather station devices and a formatted JSON response with HTTP 200 OK.](docs/screenshots/http-dark.png)
 
-## Try the Windows x64 beta
+## Try the beta
+
+### Windows x64
 
 The Windows packages are unsigned. Compare the SHA-256 hash of your
-download with the matching line in [SHA256SUMS](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.1/SHA256SUMS).
+download with the matching line in [SHA256SUMS](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/SHA256SUMS).
 
 - **Portable ZIP** — extract the whole archive and run `packetkite.exe`.
   Keep `kite.exe` beside it. No administrator access is required.
 - **MSI** — install for all users with administrator approval. The installer
   adds the installation directory to the machine PATH. Open a new terminal
   and run `kite` to launch PacketKite.
+
+### Linux x64 and ARM64
+
+Use Ubuntu 24.04 or a compatible desktop with glibc 2.39 or later.
+Install the DEB or RPM for your system, or make the AppImage executable
+and run it. For the ARM64 archive, extract it and keep `kite` beside
+`packetkite`.
+
+### Before sending requests
 
 Start with a copy of a collection. Sending a request from a collection can
 save your edits to the source file. Postman scripts and tests never run.
@@ -26,18 +45,14 @@ working with sensitive data.
 
 This beta has no telemetry and makes no live update checks. Windows
 accessibility APIs currently expose no editor controls. Physical high-DPI
-and multi-monitor behavior, Postman desktop import, Linux and macOS
-remain unverified. See the [release notes](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.1)
-for details.
+and multi-monitor behavior, Postman desktop import, Wayland and native
+RPM installation remain unverified. Linux smoke tests ran under X11
+on both architectures. This release has no macOS download.
 
 Developed by DPTechnics under [GPL-3.0-only](LICENSE).
 See [third-party notices](THIRD_PARTY_NOTICES.md).
 
-## Linux and build verification
-
-The beta.2 source adds packaging for Linux x86-64 (DEB, RPM and AppImage)
-and ARM64 (DEB and tar.gz). See [available releases](https://github.com/dptechnics/PacketKite/releases)
-for published downloads. Beta.1 was built locally for Windows only.
+## Verify a download
 
 [Native checks](https://github.com/dptechnics/PacketKite/actions/workflows/native.yml)
 run on GitHub-hosted Linux, Windows and macOS machines. For releases
