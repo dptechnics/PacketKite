@@ -1,5 +1,15 @@
 # PacketKite handoff
 
+## Main branch protection
+
+Ruleset 30966642 requires an up-to-date pull request and four native
+GitHub Actions checks. No bypass actors are configured. Run 52939261634
+lost its macOS runner to hosted capacity limits. In run 52939096209,
+publishing beta.2 triggered a tag push and a redundant draft attempt.
+For tag pushes, the workflow now leaves an existing release intact and
+exits successfully after verification. Main still rejects duplicate drafts.
+Publishing remains manual.
+
 ## Beta.2 release
 
 Published [v0.1.0-beta.2](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.2)
