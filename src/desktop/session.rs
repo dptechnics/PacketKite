@@ -646,6 +646,123 @@ impl Desktop {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Privacy {
+    disabled: bool,
+    cleared: Option<u64>,
+    pending: Option<Job<Result<(bool, bool), String>>>,
+}
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+fn responses_disabled(dir: &Path) -> Result<bool, String> {
+    dir.join("no-responses")
+        .try_exists()
+        .map_err(|e| e.to_string())
+}
+impl Privacy {
+    pub(super) fn load(&mut self, ctx: &Context) {
+        self.pending = Some(Job::blocking(ctx, || {
+            Ok((responses_disabled(&root()?)?, false))
+        }));
+    }
+}
+fn change_privacy(
+    dir: &Path,
+    writer: Writer,
+    clear: bool,
+    disabled: bool,
+) -> Result<(bool, bool), String> {
+    let mut extra = writer.lock().map_err(|_| "Session writer interrupted")?;
+    if dir.try_exists().map_err(|e| e.to_string())?
+        && !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+    {
+        return Err("Invalid session directory".into());
+    }
+    if clear {
+        let manifest = dir.join("session.json");
+        for name in owned_previews(dir) {
+            fs::remove_file(dir.join(name))
+                .map_err(|_| "Some previews could not be removed. Retry Clear.")?
+        }
+        if manifest.try_exists().map_err(|e| e.to_string())? {
+            fs::remove_file(manifest).map_err(|e| e.to_string())?
+        }
+        extra.clear();
+    } else {
+        let path = dir.join("no-responses");
+        if disabled {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(dir).map_err(|e| e.to_string())?;
+            catalog::write_settings(&path, b"1").map_err(|e| e.to_string())?
+        } else if path.try_exists().map_err(|e| e.to_string())? {
+            fs::remove_file(path).map_err(|e| e.to_string())?
+        }
+    }
+    Ok((disabled, clear))
+}
+impl Desktop {
+    fn privacy_dialog(&mut self, ctx: &Context, s: &mut Store) {
+        let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        let mut enabled = !s.privacy.disabled;
+        let mut apply = false;
+        const SUMMARY: &str = "Open tabs and temporary drafts are restored after normal quit. Literal request data is saved in plaintext.";
+        const CONFIRM: &str = "Remove saved drafts, layout and responses now? Open drafts stay open and will be saved again on quit. Collection files and OS credentials are untouched.";
+        const RETENTION: &str = "Applies at the next save. Protected exchanges keep status only. Other responses may contain secrets.";
+        Modal::new(Id::unique("session-privacy")).show(ctx, |ui| {
+            ui.set_width(460.);
+            ui.heading("Session privacy");
+            ui.add_space(8.);
+            ui.label(SUMMARY);
+            ui.add_space(8.);
+            ui.add_enabled_ui(s.privacy.pending.is_none(), |ui| {
+                if self.session.clearing {
+                    ui.label(CONFIRM);
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.session.clearing = false;
+                        }
+                        apply = ui.button("Clear saved session data").clicked();
+                    });
+                } else {
+                    apply = ui
+                        .checkbox(&mut enabled, "Restore previous responses")
+                        .changed();
+                    ui.weak(RETENTION);
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        if ui.button("Clear saved session data…").clicked() {
+                            self.session.clearing = true;
+                        }
+                        close |= ui.button("Done").clicked();
+                    });
+                }
+            });
+        });
+        if apply && let Some(dir) = self.session.root.clone() {
+            let writer = s.writer_session.clone();
+            let clear = self.session.clearing;
+            s.privacy.pending = Some(Job::blocking(ctx, move || {
+                change_privacy(&dir, writer, clear, !enabled)
+            }));
+            close |= clear;
+        }
+        if close {
+            self.session.privacy = false;
+            self.session.clearing = false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1191,123 +1308,6 @@ mod tests {
                 .is_err()
             );
             assert_eq!(fs::read(&manifest).unwrap(), good);
-        }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Privacy {
-    disabled: bool,
-    cleared: Option<u64>,
-    pending: Option<Job<Result<(bool, bool), String>>>,
-}
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-fn responses_disabled(dir: &Path) -> Result<bool, String> {
-    dir.join("no-responses")
-        .try_exists()
-        .map_err(|e| e.to_string())
-}
-impl Privacy {
-    pub(super) fn load(&mut self, ctx: &Context) {
-        self.pending = Some(Job::blocking(ctx, || {
-            Ok((responses_disabled(&root()?)?, false))
-        }));
-    }
-}
-fn change_privacy(
-    dir: &Path,
-    writer: Writer,
-    clear: bool,
-    disabled: bool,
-) -> Result<(bool, bool), String> {
-    let mut extra = writer.lock().map_err(|_| "Session writer interrupted")?;
-    if dir.try_exists().map_err(|e| e.to_string())?
-        && !fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
-    {
-        return Err("Invalid session directory".into());
-    }
-    if clear {
-        let manifest = dir.join("session.json");
-        for name in owned_previews(dir) {
-            fs::remove_file(dir.join(name))
-                .map_err(|_| "Some previews could not be removed. Retry Clear.")?
-        }
-        if manifest.try_exists().map_err(|e| e.to_string())? {
-            fs::remove_file(manifest).map_err(|e| e.to_string())?
-        }
-        extra.clear();
-    } else {
-        let path = dir.join("no-responses");
-        if disabled {
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.create(dir).map_err(|e| e.to_string())?;
-            catalog::write_settings(&path, b"1").map_err(|e| e.to_string())?
-        } else if path.try_exists().map_err(|e| e.to_string())? {
-            fs::remove_file(path).map_err(|e| e.to_string())?
-        }
-    }
-    Ok((disabled, clear))
-}
-impl Desktop {
-    fn privacy_dialog(&mut self, ctx: &Context, s: &mut Store) {
-        let mut close = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
-        let mut enabled = !s.privacy.disabled;
-        let mut apply = false;
-        const SUMMARY: &str = "Open tabs and temporary drafts are restored after normal quit. Literal request data is saved in plaintext.";
-        const CONFIRM: &str = "Remove saved drafts, layout and responses now? Open drafts stay open and will be saved again on quit. Collection files and OS credentials are untouched.";
-        const RETENTION: &str = "Applies at the next save. Protected exchanges keep status only. Other responses may contain secrets.";
-        Modal::new(Id::unique("session-privacy")).show(ctx, |ui| {
-            ui.set_width(460.);
-            ui.heading("Session privacy");
-            ui.add_space(8.);
-            ui.label(SUMMARY);
-            ui.add_space(8.);
-            ui.add_enabled_ui(s.privacy.pending.is_none(), |ui| {
-                if self.session.clearing {
-                    ui.label(CONFIRM);
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
-                            self.session.clearing = false;
-                        }
-                        apply = ui.button("Clear saved session data").clicked();
-                    });
-                } else {
-                    apply = ui
-                        .checkbox(&mut enabled, "Restore previous responses")
-                        .changed();
-                    ui.weak(RETENTION);
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button("Clear saved session data…").clicked() {
-                            self.session.clearing = true;
-                        }
-                        close |= ui.button("Done").clicked();
-                    });
-                }
-            });
-        });
-        if apply && let Some(dir) = self.session.root.clone() {
-            let writer = s.writer_session.clone();
-            let clear = self.session.clearing;
-            s.privacy.pending = Some(Job::blocking(ctx, move || {
-                change_privacy(&dir, writer, clear, !enabled)
-            }));
-            close |= clear;
-        }
-        if close {
-            self.session.privacy = false;
-            self.session.clearing = false
         }
     }
 }

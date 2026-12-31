@@ -90,6 +90,8 @@ def checksums(out):
 
 def linux(stage, out, arch):
     base = NAME+"-linux-"+arch
+    # Debian and RPM both sort a tilde before the corresponding stable version.
+    version = VERSION.replace("-", "~", 1)
     appdir = stage.parent/"AppDir"
     bindir = appdir/"usr/bin"
     bindir.mkdir(parents=True)
@@ -111,14 +113,15 @@ def linux(stage, out, arch):
     shutil.copytree(appdir, deb)
     (deb/"DEBIAN").mkdir()
     cpu = {"x86_64":"amd64", "aarch64":"arm64"}[arch]
-    (deb/"DEBIAN/control").write_text(f"Package: packetkite\nVersion: {VERSION}\nArchitecture: {cpu}\nMaintainer: PacketKite\nDescription: Native HTTP and WebSocket desktop client\n")
+    (deb/"DEBIAN/control").write_text(f"Package: packetkite\nVersion: {version}\nArchitecture: {cpu}\nMaintainer: PacketKite\nDepends: libc6 (>= 2.39), libgcc-s1, libdbus-1-3, libxkbcommon0, libx11-6, libxcb1, libwayland-client0\nRecommends: xdg-desktop-portal, libsecret-1-0\nDescription: Native HTTP and WebSocket desktop client\n")
     run("dpkg-deb","--root-owner-group","--build",deb,out/(base+".deb"))
     if arch == "aarch64":
         run("tar","-czf",out/(base+".tar.gz"),"-C",stage.parent,stage.name)
         return
     spec = stage.parent/"packetkite.spec"
-    spec.write_text(f"""Name: packetkite
-Version: {VERSION}
+    spec.write_text(f"""%global __os_install_post %{{nil}}
+Name: packetkite
+Version: {version}
 Release: 1
 Summary: Native HTTP and WebSocket desktop client
 License: GPL-3.0-only
@@ -143,7 +146,21 @@ cp -a "{appdir}/usr" "%{{buildroot}}/"
     launcher = appdir/"AppRun"
     launcher.write_text('#!/bin/sh\nexec "$APPDIR/usr/bin/packetkite" "$@"\n')
     launcher.chmod(0o755)
-    run("appimagetool",appdir,out/(base+".AppImage"))
+    image = out/(base+".AppImage")
+    if runtime := os.getenv("PACKETKITE_APPIMAGE_RUNTIME"):
+        # Never execute an unverified runtime. Pack a type-2 image with squashfs-tools.
+        binary = Path(runtime).read_bytes()
+        if hashlib.sha256(binary).hexdigest() != "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46":
+            raise ValueError("Unexpected AppImage runtime")
+        shutil.copyfile("packaging/AppImage-LICENSE", docs/"AppImage-LICENSE")
+        fs = stage.parent/"payload.squashfs"
+        run("mksquashfs",appdir,fs,"-noappend","-all-root","-comp","gzip","-no-progress")
+        with image.open("xb") as dest, fs.open("rb") as source:
+            dest.write(binary)
+            shutil.copyfileobj(source,dest)
+        image.chmod(0o755)
+    else:
+        run("appimagetool",appdir,image)
 
 
 def mac(stage, out):
