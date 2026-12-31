@@ -193,7 +193,8 @@ def main():
     out.mkdir(parents=True,exist_ok=False)
     if run("git","status","--porcelain","--untracked-files=no",stdout=subprocess.PIPE).stdout:
         raise RuntimeError("Commit tracked changes before producing the source archive")
-    run("git","archive","--format=zip","--prefix="+NAME+"/","-o",out/(NAME+"-source.zip"),"HEAD")
+    # Keep git archive independent of the host's checkout line endings.
+    run("git","-c","core.autocrlf=false","-c","core.eol=lf","archive","--format=zip","--prefix="+NAME+"/","-o",out/(NAME+"-source.zip"),"HEAD")
     with tempfile.TemporaryDirectory(dir=out) as folder:
         stage = Path(folder)/NAME
         stage.mkdir()

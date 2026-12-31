@@ -33,6 +33,23 @@ for details.
 Developed by DPTechnics under [GPL-3.0-only](LICENSE).
 See [third-party notices](THIRD_PARTY_NOTICES.md).
 
+## Linux and build verification
+
+The beta.2 source adds packaging for Linux x86-64 (DEB, RPM and AppImage)
+and ARM64 (DEB and tar.gz). See [available releases](https://github.com/dptechnics/PacketKite/releases)
+for published downloads. Beta.1 was built locally for Windows only.
+
+[Native checks](https://github.com/dptechnics/PacketKite/actions/workflows/native.yml)
+run on GitHub-hosted Linux, Windows and macOS machines. For releases
+built by this workflow, verify a downloaded file using a recent GitHub CLI.
+
+```sh
+gh attestation verify packetkite-0.1.0-beta.2-linux-x86_64.deb --repo dptechnics/PacketKite --signer-workflow dptechnics/PacketKite/.github/workflows/native.yml
+```
+
+Check the reported commit against the release. See the [packaging guide](packaging/README.md)
+for build inputs, verification scope and Linux requirements.
+
 ## Inspect WebSocket messages
 
 Save a named message, send it over a WebSocket and compare the outgoing
@@ -54,7 +71,7 @@ Each build writes the same executable path. Copy it before switching features.
 See the [software renderer evaluation](measurements/SOFTWARE_RENDERER.md) for
 the release comparisons, limitations and test commands.
 
-Use stable Rust with rustfmt and Clippy. The tested Windows GNU setup uses x64 MinGW GCC, CMake 3.30 and Ninja. The aws-lc-rs provider needs native build tools. Linux needs a working X11 or Wayland desktop with an XDG file portal and, for the glow fallback, OpenGL. macOS needs Xcode command line tools. Linux and macOS builds remain unverified.
+Use stable Rust with rustfmt and Clippy. The tested Windows GNU setup uses x64 MinGW GCC, CMake 3.30 and Ninja. The aws-lc-rs provider needs native build tools. Linux needs a working X11 or Wayland desktop with an XDG file portal and, for the glow fallback, OpenGL. macOS needs Xcode command line tools. For Linux build dependencies see the [packaging guide](packaging/README.md).
 
 Run `cargo run --release --locked` from the repository root. The compiled
 executables are in `target/release`. To verify a source build, run the

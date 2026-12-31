@@ -68,13 +68,48 @@ checks, then compiles the extracted archive with cached dependencies.
 Install tests are separate. The Windows verification also checks MSI
 action ordering for downgrade detection, upgrade removal and PATH updates.
 
-The manual workflow in `.github/workflows/native.yml` requires trusted
-disposable self-hosted runners labelled packetkite, plus OS and CPU.
-Each needs the tools in the table, Python available as python, stable
-Rust with rustfmt and Clippy, and a preloaded Cargo cache. Mac runners
-need both Rust targets. Use fresh workspaces. The checkout step accesses
-GitHub. The build driver forces Cargo offline. Artifacts stay on the
-runner. The workflow has no publishing or signing step.
+## Hosted checks and release drafts
+
+The [native workflow](../.github/workflows/native.yml) builds from Cargo.lock
+with Rust 1.101.0. On pushes and pull requests it runs rustfmt, Clippy,
+both renderer suites and a release build on Windows x64, macOS Apple
+silicon and Ubuntu 24.04 x64 and ARM64. The macOS job checks compilation
+and tests only. Never run the installation scripts on your workstation.
+
+Linux needs GCC, CMake, pkg-config, OpenSSL, D-Bus, X11, Wayland and
+xkbcommon development headers. The workflow lists Ubuntu package names.
+The test VMs install and purge the DEB, compare executable hashes,
+launch the native UI on Xvfb and forward a second window via kite.
+On x64 the jobs also extract RPM and AppImage payloads for comparison.
+The AppImage combines a pinned MIT-licensed [type-2 runtime](https://github.com/AppImage/type2-runtime/commit/fedfad51acc2860b2916a1eef32ba4a500ff31ef)
+with a SquashFS filesystem. Its digest is checked before packaging.
+Keep the [runtime notice](AppImage-LICENSE) with the image. Local builds
+can use appimagetool instead. The Windows job tests replacement of the
+published beta.1 MSI, repair, binary identity, PATH and uninstall.
+
+Each native job runs with read-only repository access. On push, the
+assembly job requires all three complete package sets. It compares all
+source ZIP entries against Git blobs and merges the platform checksums.
+Download the verified-packages artifact from the corresponding run.
+Pull requests cannot create releases or attestations.
+
+To prepare a release, update Cargo.toml, Cargo.lock and RELEASE_NOTES.md
+together. Run Native checks on main with the draft option, or push a
+matching v-prefixed version tag on a commit already in main. A push to
+main whose tip commit starts with `release: prepare draft ` also opts
+that specific revision into the same flow, without creating a public tag.
+Only the official repository can create a draft. The pipeline verifies provenance
+for every file, including SHA256SUMS. Existing releases are never replaced.
+Review the draft and publish separately. The GitHub-generated source
+archives are separate from the verified PacketKite source ZIP.
+
+Use the command in the project README for each downloaded asset and
+compare the reported source digest with the commit behind the tag.
+On Linux, if all packages are present, verify SHA256SUMS first with
+GitHub CLI and then run `sha256sum -c SHA256SUMS`. These provenance
+checks establish which Actions workflow produced the files. They do
+not establish independent reproducibility, platform code signing or
+the correctness of the source.
 
 When a crate lacks a standalone license file, inspect PROVENANCE.txt and
 Cargo.toml in its notice folder. Supplemental texts use the declared

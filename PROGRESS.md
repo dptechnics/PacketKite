@@ -1,5 +1,40 @@
 # PacketKite handoff
 
+## Beta.2 preparation
+
+[Hosted validation](https://github.com/dptechnics/PacketKite/actions/workflows/native.yml)
+replaces the manual self-hosted workflow. See [packaging](packaging/README.md)
+and [release notes](RELEASE_NOTES.md). The first hosted check exposed
+a Clippy module-order failure on Rust 1.101.0. The session test module
+now follows the production items. macOS passed both test suites and
+the release build at 5c6f0aa. Windows passed both suites and built
+the MSI, but source verification caught CRLF conversion of Cargo.toml.
+Reproduced with core.autocrlf=true and confirmed that disabling conversion
+for git archive alone restores the original blob.
+
+[Ubuntu ARM64 run](https://github.com/dptechnics/PacketKite/actions/runs/52931741747/job/163876036913)
+at 5c6f0aa passed 333 tests across both renderers, verified the DEB
+and archive and installed and removed the DEB. Two Xvfb windows had
+14,380 KiB private clean, 4,468 KiB private dirty and 29,956 KiB RSS.
+The [Linux x64 run](https://github.com/dptechnics/PacketKite/actions/runs/52931741747/job/163876036906)
+also passed 333 tests and compared RPM and AppImage executable bytes
+with the installed DEB. Two Xvfb windows had 16,276 KiB private clean,
+4,516 KiB private dirty and 32,548 KiB RSS. These are individual samples.
+The release assembler rejected an incorrect version tag, changed
+binary and an unexpected source file in local negative tests.
+
+Local Windows GNU checks on 31 December 2026 passed formatting, Clippy,
+the software release build, 168 tests and six offline exports. Three
+download publication checks failed under filesystem restrictions and
+passed with regular Windows file access. The release smoke harness
+measured 11,014,144 bytes of private working set at one window and
+31,678,464 at five. The WebSocket harness timed out before connection
+once and passed on retry with 19 bytes, pong, close and no reconnect.
+HTTP loopback returned 200/79 bytes, 404/82, 200/104857600 and a
+two-second delay timeout. These are local observations. Hosted job
+logs provide the per-commit platform results. Wayland, physical displays,
+native RPM installation and macOS distribution remain untested.
+
 ## Windows beta preparation
 
 The first Windows candidate uses Cargo version 0.1.0-beta.1 and numeric

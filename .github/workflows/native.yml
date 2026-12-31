@@ -1,5 +1,13 @@
 name: Native checks
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Prepare an attested draft from main
+        type: boolean
+        default: false
 permissions:
   contents: read
 
@@ -28,8 +36,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libdbus-1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcb1-dev libgl1-mesa-dev libssl-dev xvfb xauth xdotool rpm rpm2cpio cpio squashfs-tools desktop-file-utils
-      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: rustup override set stable
+      - run: rustup toolchain install 1.101.0 --profile minimal --component rustfmt,clippy
+      - run: rustup override set 1.101.0
       - run: rustc -Vv
       - run: cargo fmt --all -- --check
       - run: cargo test --locked --no-fail-fast
@@ -49,6 +57,10 @@ jobs:
         run: python -B packaging/verify.py target/dist
       - if: runner.os == 'Windows'
         run: python -B packaging/check_payload.py target/dist
+      - if: runner.os == 'Windows'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./packaging/windows-smoke.ps1
       - if: runner.os == 'Linux'
         run: bash packaging/linux-smoke.sh target/dist
       - name: Retain verified candidate
@@ -59,3 +71,101 @@ jobs:
           path: target/dist/*
           if-no-files-found: error
           retention-days: 7
+
+  assemble:
+    needs: native
+    if: github.event_name != 'pull_request' && (github.ref_type == 'branch' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: native-*
+          path: inputs
+      - id: version
+        run: |
+          tag=$(python3 -B packaging/assemble.py inputs dist "$GITHUB_REF")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          cd dist
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: verified-packages
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  provenance:
+    needs: assemble
+    if: >-
+      github.repository == 'dptechnics/PacketKite' &&
+      (startsWith(github.ref, 'refs/tags/v') ||
+       (github.ref == 'refs/heads/main' &&
+        ((github.event_name == 'workflow_dispatch' && inputs.draft) ||
+         (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: prepare draft ')))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: verified-packages
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: dist/*
+          create-storage-record: false
+
+  draft:
+    needs: [assemble, provenance]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      attestations: read
+    concurrency: release-${{ needs.assemble.outputs.tag }}
+    env:
+      TAG: ${{ needs.assemble.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: verified-packages
+          path: dist
+      - name: Verify provenance and create a draft without replacing an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/main
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$(git rev-parse HEAD)"
+          fi
+          (cd dist && sha256sum --check SHA256SUMS)
+          for file in dist/*; do
+            for attempt in 1 2 3; do
+              if gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --source-digest "$GITHUB_SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/native.yml"; then
+                break
+              fi
+              if [[ "$attempt" == 3 ]]; then exit 1; fi
+              sleep 10
+            done
+          done
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists for $TAG" >&2
+            exit 1
+          fi
+          gh release create "$TAG" dist/* --draft --prerelease --target "$GITHUB_SHA" \
+            --title "PacketKite $TAG for Windows and Linux" --notes-file RELEASE_NOTES.md

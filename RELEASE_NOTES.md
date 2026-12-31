@@ -1,47 +1,52 @@
-# PacketKite v0.1.0-beta.1 for Windows x64
+# PacketKite v0.1.0-beta.2 for Windows and Linux
 
-This first beta focuses on working with API files on your own machine.
-Open a collection or directory with `kite`, edit a request and inspect the
-response. PacketKite needs no account and collects no telemetry.
-
-## What's included
-
-- HTTP requests, authentication, cookies, TLS inspection and client certificates
-- Postman Collection v2.1 editing and OpenAPI 3 operations and variants
-- WebSocket and direct WebSocket transport for Socket.IO 4
-- Text, binary and structured response views, a window logbook and HAR export
+This beta adds Linux packages and GitHub-hosted builds with verifiable
+provenance. It keeps the file-based HTTP, WebSocket and Socket.IO workflow
+from beta.1. The source, workflow and build logs are public.
 
 ## Choose a download
 
-- **Windows x64 ZIP** — extract the entire folder and run `packetkite.exe`.
-- **Windows x64 MSI** — installs for all users in Program Files and adds
-  the folder to the machine PATH. Administrator approval is required.
-  Windows Installer displays the numeric version 0.1.0.
-- **Source ZIP** — the tracked source for this release, including Cargo.lock,
-  fixtures, tests, license and third-party notices.
-- **SHA256SUMS** — hashes for the three PacketKite archives and packages.
-  In PowerShell, run `Get-FileHash .\packetkite-0.1.0-beta.1-windows-x86_64.zip -Algorithm SHA256`
-  or substitute the MSI filename. Compare the output with the matching entry.
+- **Linux x86-64** — DEB, RPM or AppImage.
+- **Linux ARM64** — DEB or compressed tar archive.
+- **Windows x64** — portable ZIP or MSI for all users. Extract the whole
+  ZIP before launching. Close PacketKite before installing an update.
+- **Source** — the PacketKite source ZIP contains the exact tracked files,
+  Cargo.lock, tests, fixtures and notices for this revision.
 
-The binaries and installer are unsigned. Windows may show a publisher warning.
-Download only from the project's release page.
+The Linux builds target Ubuntu 24.04 or a compatible recent system with
+glibc 2.39 or later. A graphical session and a desktop portal are needed
+for normal use. For Debian packages use `sudo apt install ./packetkite-0.1.0-beta.2-linux-x86_64.deb`
+or substitute the aarch64 file. For the AppImage, make the downloaded file
+executable and run it. Use `--appimage-extract-and-run` if FUSE is unavailable.
+For the ARM64 archive, extract it and keep `kite` next to `packetkite`.
 
-## Before testing
+## Verify a download
 
-Use a copy of your API files. Sending from a collection can save edits.
-Postman scripts and tests are preserved but never executed. Review saved
-sessions and HAR files for sensitive information before sharing them.
+With a recent GitHub CLI, substitute the name of the file you downloaded.
 
-## Known limitations
+```sh
+gh attestation verify packetkite-0.1.0-beta.2-linux-x86_64.deb --repo dptechnics/PacketKite --signer-workflow dptechnics/PacketKite/.github/workflows/native.yml
+```
 
-- Windows accessibility probes found no editor controls. Screen reader
-  support remains unverified.
-- Simulated scaling was tested. Physical high-DPI and multi-monitor
-  configurations still need testing.
-- Postman exports passed offline validation. Import into the Postman
-  desktop app remains unverified.
-- Live update checks are disabled. Linux and macOS binaries are not
-  included in this beta.
+Check the reported source revision against the release commit. You can
+also verify SHA256SUMS the same way, then compare individual hashes with
+`sha256sum` or PowerShell's `Get-FileHash`. These checks establish where
+the packages were built. Independent byte-for-byte reproducibility has
+not been demonstrated.
 
-Please report issues with steps to reproduce and sanitized sample data.
-Do not include credentials, private collection files or raw traffic logs.
+## Limitations
+
+- Windows binaries lack Authenticode signatures. Windows may display an
+  unknown publisher warning. Windows Installer displays 0.1.0 for both
+  betas, so check the full version in About. Installing beta.1 over beta.2
+  may replace it.
+- Linux smoke tests use X11 under Xvfb. Physical displays, Wayland sessions,
+  desktop keyrings and native RPM distribution installs need user testing.
+  No macOS download is included.
+- Windows screen reader support remains incomplete. Physical high-DPI,
+  multi-monitor use and import into Postman desktop remain unverified.
+- Try a copy of your collection first. Sending can save edits. Postman
+  scripts never execute. Live update checks remain disabled.
+
+Please report issues with reproduction steps and sanitized examples.
+Keep credentials, private API files and raw traffic out of public issues.
