@@ -2983,7 +2983,7 @@ dependencies = [
  "windows-sys 0.101.0",
  "winit",
  "x509-parser",
- "xml-rs",
+ "xml",
  "zeroize",
 ]
 
@@ -5220,6 +5220,12 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+
+[[package]]
+name = "xml"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f45bb2c13fec6a6cb4c0f76a7e94839e110a14ec803ec2940777a94c347bc52"
 
 [[package]]
 name = "xml-rs"

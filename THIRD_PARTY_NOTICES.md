@@ -13,7 +13,7 @@ Each link opens the corresponding crate's published source and license informati
 | [image 0.25.10](https://docs.rs/crate/image/0.25.10/source/) | MIT OR Apache-2.0 |
 | [flate2 1.2.0](https://docs.rs/crate/flate2/1.2.0/source/) | MIT OR Apache-2.0 |
 | [memchr 2.8.4](https://docs.rs/crate/memchr/2.8.4/source/) | Unlicense OR MIT |
-| [xml-rs 0.8.29](https://docs.rs/crate/xml-rs/0.8.29/source/) | MIT |
+| [xml 1.4.0](https://docs.rs/crate/xml/1.4.0/source/) | MIT |
 | [aws-lc-rs 1.20.0](https://docs.rs/crate/aws-lc-rs/1.20.0/source/) | ISC AND (Apache-2.0 OR ISC) |
 | [base64 0.22.1](https://docs.rs/crate/base64/0.22.1/source/) | MIT OR Apache-2.0 |
 | [cookie_store 0.22.1](https://docs.rs/crate/cookie_store/0.22.1/source/) | MIT OR Apache-2.0 |
