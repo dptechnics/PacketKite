@@ -1,5 +1,22 @@
 # PacketKite handoff
 
+## Dependency review after the beta.3 draft
+
+Reviewed #15–#20, #22 and #23 together. The four Actions revisions
+match their upstream version tags. The six direct Rust updates retain
+the existing license options. The new transitive packages support
+compression, directory monitoring and Digest authentication. The
+xml-rs update in #21 is excluded because its archive lacks a standalone
+license file and the packaging check rejected it on Windows and Linux.
+
+On Windows GNU, the combined locked release build passed the isolated
+workspace smoke check. Private working set measured 11,108,352 bytes
+at one window and 31,698,944 at five. Loopback HTTP checks returned
+200/68 bytes, 404/71 bytes, a delay timeout and 200/104857600 bytes.
+The socket check sent 19 bytes, handled pong and close 1000, and
+confirmed no reconnect on restart. The existing beta.3 draft remains
+at 7364df9. Its verified downloads predate these dependency changes.
+
 ## Beta.3 candidate · 1 January 2027
 
 Reproduced issues #2–#11 in eleven failing Windows regression cases

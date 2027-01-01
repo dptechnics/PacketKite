@@ -11,15 +11,15 @@ Each link opens the corresponding crate's published source and license informati
 | [async-stream 0.3.6](https://docs.rs/crate/async-stream/0.3.6/source/) | MIT |
 | [brotli 8.0.4](https://docs.rs/crate/brotli/8.0.4/source/) | BSD-3-Clause AND MIT |
 | [image 0.25.10](https://docs.rs/crate/image/0.25.10/source/) | MIT OR Apache-2.0 |
-| [flate2 1.1.11](https://docs.rs/crate/flate2/1.1.11/source/) | MIT OR Apache-2.0 |
+| [flate2 1.2.0](https://docs.rs/crate/flate2/1.2.0/source/) | MIT OR Apache-2.0 |
 | [memchr 2.8.4](https://docs.rs/crate/memchr/2.8.4/source/) | Unlicense OR MIT |
 | [xml-rs 0.8.29](https://docs.rs/crate/xml-rs/0.8.29/source/) | MIT |
 | [aws-lc-rs 1.20.0](https://docs.rs/crate/aws-lc-rs/1.20.0/source/) | ISC AND (Apache-2.0 OR ISC) |
 | [base64 0.22.1](https://docs.rs/crate/base64/0.22.1/source/) | MIT OR Apache-2.0 |
 | [cookie_store 0.22.1](https://docs.rs/crate/cookie_store/0.22.1/source/) | MIT OR Apache-2.0 |
-| [digest_auth 0.3.1](https://docs.rs/crate/digest_auth/0.3.1/source/) | MIT |
+| [digest_auth 0.4.0](https://docs.rs/crate/digest_auth/0.4.0/source/) | MIT |
 | [keyring 3.6.3](https://docs.rs/crate/keyring/3.6.3/source/) | MIT OR Apache-2.0 |
-| [psl 2.1.282](https://docs.rs/crate/psl/2.1.282/source/) | MIT OR Apache-2.0 |
+| [psl 2.1.284](https://docs.rs/crate/psl/2.1.284/source/) | MIT OR Apache-2.0 |
 | [url 2.5.9](https://docs.rs/crate/url/2.5.9/source/) | MIT OR Apache-2.0 |
 | [bytemuck 1.25.2](https://docs.rs/crate/bytemuck/1.25.2/source/) (software) | Zlib OR Apache-2.0 OR MIT |
 | [egui 0.38.1](https://docs.rs/crate/egui/0.38.1/source/) | MIT OR Apache-2.0 |
@@ -32,7 +32,7 @@ Each link opens the corresponding crate's published source and license informati
 | [hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/) | MIT |
 | [hyper-util 0.1.22](https://docs.rs/crate/hyper-util/0.1.22/source/) | MIT |
 | [png 0.18.1](https://docs.rs/crate/png/0.18.1/source/) (review feature) | MIT OR Apache-2.0 |
-| [notify 8.2.2](https://docs.rs/crate/notify/8.2.2/source/) | CC0-1.0 |
+| [notify 9.0.1](https://docs.rs/crate/notify/9.0.1/source/) | CC0-1.0 |
 | [pkcs8 0.10.2](https://docs.rs/crate/pkcs8/0.10.2/source/) | MIT OR Apache-2.0 |
 | [x509-parser 0.18.1](https://docs.rs/crate/x509-parser/0.18.1/source/) | MIT OR Apache-2.0 |
 | [zeroize 1.9.2](https://docs.rs/crate/zeroize/1.9.2/source/) | MIT OR Apache-2.0 |
@@ -43,10 +43,10 @@ Each link opens the corresponding crate's published source and license informati
 | [serde_json 1.0.157](https://docs.rs/crate/serde_json/1.0.157/source/) | MIT OR Apache-2.0 |
 | [serde_yaml_ng 0.10.0](https://docs.rs/crate/serde_yaml_ng/0.10.0/source/) | MIT |
 | [tempfile 3.27.0](https://docs.rs/crate/tempfile/3.27.0/source/) | MIT OR Apache-2.0 |
-| [tokio 1.54.2](https://docs.rs/crate/tokio/1.54.2/source/) | MIT |
+| [tokio 1.55.1](https://docs.rs/crate/tokio/1.55.1/source/) | MIT |
 | [tokio-rustls 0.26.6](https://docs.rs/crate/tokio-rustls/0.26.6/source/) | MIT OR Apache-2.0 |
 | [webpki-roots 1.0.12](https://docs.rs/crate/webpki-roots/1.0.12/source/) | CDLA-Permissive-2.0 |
-| [windows-sys 0.61.2](https://docs.rs/crate/windows-sys/0.61.2/source/) | MIT OR Apache-2.0 |
+| [windows-sys 0.101.0](https://docs.rs/crate/windows-sys/0.101.0/source/) | MIT OR Apache-2.0 |
 
 The adapted rasterizer also uses constify 0.0.1 and strength_reduce 0.2.4,
 each MIT OR Apache-2.0. The Windows UI reads Segoe UI from the operating system. No copy of that
