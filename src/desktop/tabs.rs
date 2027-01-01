@@ -45,7 +45,7 @@ impl Desktop {
         self.bind(ctx, store);
         store.wake();
     }
-    fn remove_tab(&mut self, i: usize, store: &mut Store, ctx: &Context) {
+    pub(super) fn remove_tab_view(&mut self, i: usize) {
         self.tabs.remove(i);
         if self.tabs.is_empty() {
             self.tabs.push(Tab::temporary());
@@ -53,6 +53,9 @@ impl Desktop {
         if i < self.current || self.current >= self.tabs.len() {
             self.current = self.current.saturating_sub(1);
         }
+    }
+    fn remove_tab(&mut self, i: usize, store: &mut Store, ctx: &Context) {
+        self.remove_tab_view(i);
         self.bind(ctx, store);
         store.collect();
         store.wake();

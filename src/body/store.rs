@@ -57,7 +57,21 @@ impl Pack {
             if !storage.1.reserve(len) {
                 return None;
             }
-            storage.0.write_all(&data).ok()?;
+            if storage.0.write_all(&data).is_err() {
+                // Undo a partial append without touching previously published ranges.
+                // If truncation fails, keep any remaining bytes charged to this file.
+                let kept = if storage.0.set_len(start).is_ok() {
+                    0
+                } else {
+                    storage
+                        .0
+                        .metadata()
+                        .map_or(len, |m| m.len().saturating_sub(start).min(len))
+                };
+                storage.1.0 -= len - kept;
+                USED.fetch_sub(len - kept, Ordering::Relaxed);
+                return None;
+            }
             drop(storage);
             Some(Arc::new(Spool(file, start, len)))
         })
@@ -298,6 +312,21 @@ impl crate::transport::Reply {
 #[cfg(test)]
 mod faults {
     use super::*;
+    #[tokio::test]
+    async fn beta3_pack_rolls_back_failed_append() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let file = Arc::new(Mutex::new(Storage(
+            std::fs::File::open(temp.path()).unwrap(),
+            Budget::default(),
+        )));
+        let pack = Pack(Arc::new(Mutex::new(Some(file.clone()))));
+        assert!(pack.append(b"rejected").await.is_none());
+        assert_eq!(file.lock().unwrap().1.0, 0);
+        file.lock().unwrap().0 = temp.reopen().unwrap();
+        let spool = pack.append(b"ok").await.unwrap();
+        assert_eq!(spool.window(0, 2).unwrap(), b"ok");
+        assert_eq!(file.lock().unwrap().1.0, 2);
+    }
     #[tokio::test]
     async fn failed_spool_releases_budget() {
         let dir = tempfile::tempdir().unwrap();

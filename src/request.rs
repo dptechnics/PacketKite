@@ -94,6 +94,11 @@ impl Plan {
     }
 }
 impl Draft {
+    /// Whether this draft may send a request body.
+    pub fn has_active_body(&self) -> bool {
+        self.body.as_ref().is_some_and(|b| b.is_active())
+    }
+
     /// Reject unsupported semantics before scheduling either network or save.
     pub fn plan(&self) -> Result<Plan, String> {
         if self.socket.is_some() {

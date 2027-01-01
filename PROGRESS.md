@@ -1,5 +1,27 @@
 # PacketKite handoff
 
+## Beta.3 candidate · 1 January 2027
+
+Reproduced issues #2–#11 in eleven failing Windows regression cases
+before applying fixes. Added a twelfth case for the lazy body flag after
+reopen. The transport, source patching and failure boundaries are described
+in ARCHITECTURE.md. Added issue forms (#12) and monthly grouped Cargo
+and GitHub Actions updates (#13). Parsed all three YAML files and
+checked their structure locally. No new application dependencies.
+
+Windows GNU Rust 1.100.1 passed formatting, strict all-target Clippy,
+the locked release build and 179 tests with eight ignored. Six exported
+collections passed the independent offline checker. The isolated Windows
+release harness measured 11,227,136 bytes private working set with one
+window and 31,313,920 with five. It returned to one window. The socket
+smoke sent 19 bytes, handled pong, verified 10,000 additional frames and
+closed with code 1000. No automatic reconnect occurred after restart.
+The HTTP loopback peer returned 200/68 bytes, 404/71 and 200/104857600.
+The delayed request timed out as expected. Tests used temporary files.
+Manual physical display, screen reader, Wayland and native RPM installation
+checks remain outstanding. Hosted CI validates both renderers, native
+packages and the beta.2 MSI upgrade before the release draft.
+
 ## Main branch protection
 
 Ruleset 30966642 requires an up-to-date pull request and four native

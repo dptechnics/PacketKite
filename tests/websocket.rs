@@ -192,7 +192,7 @@ async fn recover_and_stop() {
     .unwrap()
 }
 #[tokio::test]
-async fn auth_rejection_pauses() {
+async fn beta3_auth_rejection_pauses_without_body() {
     let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let p = plan(&l);
     let (_tx, session) = ws::channel(|_| {});
@@ -207,7 +207,7 @@ async fn auth_rejection_pauses() {
         .unwrap()
         .unwrap();
     assert!(
-        result.starts_with("Paused") && result.contains("expired"),
+        result.starts_with("Paused") && result.contains("HTTP 401") && !result.contains("expired"),
         "{result}"
     )
 }
@@ -598,4 +598,102 @@ async fn external_socket_io_peer() {
         .unwrap();
     assert!(result.0.success());
     assert_eq!(result.1.unwrap().unwrap(), "ok");
+}
+
+#[test]
+fn beta3_nested_shared_layout_preserves_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixed.json");
+    let mut root: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/postman/mixed.json")).unwrap();
+    let ext = root.as_object_mut().unwrap().remove("packetkite").unwrap();
+    root["item"] = serde_json::json!([{"name":"Folder","item":root["item"],"packetkite":ext}]);
+    for (before, after) in [("", "\n"), ("\u{feff} \n", "\r\n  "), ("  ", "")] {
+        fs::write(&path, format!("{before}{root}{after}")).unwrap();
+        let doc = Document::open(&path).unwrap();
+        let mut d = doc.entries[1].draft.clone();
+        let c = d.socket.as_mut().unwrap();
+        c.layout_ref = "Gateway".into();
+        c.layout = ws::layout::gateway();
+        c.protocol = "custom".into();
+        c.messages[0].values = ws::layout::decode(&c.layout, DATA).unwrap();
+        doc.save(&Edits::from([(1, d)])).unwrap().unwrap();
+        let s = fs::read_to_string(&path).unwrap();
+        assert!(s.starts_with(&format!("{before}{{")) && s.ends_with(&format!("}}{after}")));
+        let doc = Document::open(&path).unwrap();
+        let c = doc.entries[1].draft.socket.as_ref().unwrap();
+        assert_eq!(c.layout_ref, "Gateway");
+        assert_eq!(c.messages[0].payload(c).unwrap().1, DATA);
+    }
+}
+
+#[tokio::test]
+async fn beta3_engine_close_stops_unlimited_reconnect() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let c = Config {
+        protocol: "socket.io".into(),
+        reconnect: true,
+        attempts: 0,
+        interval_ms: 100,
+        ..Default::default()
+    };
+    let (_tx, session) = ws::channel(|_| {});
+    let task = tokio::spawn(session.run(plan(&l), c));
+    timeout(Duration::from_secs(3), async {
+        let (mut s, _) = l.accept().await.unwrap();
+        upgrade(&mut s).await;
+        send(
+            &mut s,
+            129,
+            br#"0{"sid":"x","pingInterval":2000,"pingTimeout":1000}"#,
+        )
+        .await;
+        assert_eq!(receive(&mut s, 1).await, b"40");
+        send(&mut s, 129, br#"40{"sid":"ok"}"#).await;
+        send(&mut s, 129, b"1").await;
+        tokio::select! {
+            result=task=>assert_eq!(result.unwrap(),"Disconnected"),
+            _=l.accept()=>panic!("reconnected after CLOSE")
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn beta3_inactive_socket_body_and_private_upgrade() {
+    use packetkite::body::{Body, Mode};
+    for (disabled, mode) in [(true, Mode::Text), (false, Mode::None)] {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut d = ws::draft();
+        d.url = format!("ws://{}", l.local_addr().unwrap());
+        d.body = Some(Arc::new(Body {
+            disabled,
+            mode,
+            text: "unused".into(),
+            ..Default::default()
+        }));
+        let p = Config::default().handshake(&d).unwrap().plan().unwrap();
+        let (_tx, session) = ws::channel(|_| {});
+        let task = tokio::spawn(session.run(p, Config::default()));
+        let (mut s, _) = timeout(Duration::from_secs(3), l.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!head(&mut s).await.contains("unused"));
+        s.write_all(
+            b"HTTP/1.1 403 Forbidden\r\nSet-Cookie: id=a\r\nContent-Length: 6\r\n\r\nsecret",
+        )
+        .await
+        .unwrap();
+        let result = timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            result.starts_with("Paused")
+                && result.contains("HTTP 403")
+                && !result.contains("secret")
+        );
+    }
 }

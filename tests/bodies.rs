@@ -617,3 +617,20 @@ async fn preserved_binary_and_unicode() {
         assert_eq!(wire(loaded, vec![], false).await.1, bytes)
     }
 }
+
+#[test]
+fn beta3_lazy_disabled_body_has_no_redirect_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("disabled.json");
+    for disabled in [true, false] {
+        let mut v: serde_json::Value =
+            serde_json::from_str(include_str!("../fixtures/postman/mixed.json")).unwrap();
+        v["item"][0]["request"]["body"] =
+            serde_json::json!({"mode":"raw","raw":"payload","disabled":disabled});
+        fs::write(&path, v.to_string()).unwrap();
+        let doc = Document::open(&path).unwrap();
+        let d = &doc.entries[0].draft;
+        assert!(d.body.as_ref().unwrap().lazy.is_some());
+        assert_eq!(d.has_active_body(), !disabled);
+    }
+}

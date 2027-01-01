@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a crash, incorrect behavior or packaging problem
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This report will be public. Remove credentials, tokens, cookies, private API files and raw traffic from examples, logs and screenshots.
+  - type: input
+    id: version
+    attributes:
+      label: PacketKite version or commit
+      description: Check Help → About, or give the commit if reviewing source.
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      placeholder: Ubuntu 24.04, Windows 11, or source review
+    validations:
+      required: true
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - Windows x64 MSI
+        - Windows x64 portable ZIP
+        - Linux x64 DEB
+        - Linux x64 RPM
+        - Linux x64 AppImage
+        - Linux ARM64 DEB
+        - Linux ARM64 tar.gz
+        - Source build
+        - Source review or other
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce or relevant source
+      description: Use synthetic data. Mention whether you tested in the app.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Desktop environment, X11 or Wayland, display scaling, keyring or a sanitized example.

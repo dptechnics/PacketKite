@@ -54,14 +54,9 @@ pub(crate) async fn upgrade(
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let (mut res, _, _driver, _, _) = hops::run(Plan(request, options), roots).await?;
     if res.status() != 101 {
-        let mut detail = String::new();
-        if let Ok(Some(Ok(frame))) =
-            timeout(Duration::from_millis(300), res.body_mut().frame()).await
-            && let Some(data) = frame.data_ref()
-        {
-            detail = String::from_utf8_lossy(&data[..data.len().min(2048)]).into_owned()
-        }
-        return Err(format!("HTTP {} {detail}", res.status()));
+        // A proxy or endpoint can echo arbitrary credentials. Only expose
+        // the HTTP status, including for errors on an otherwise public request.
+        return Err(format!("HTTP {}", res.status()));
     }
     let h = res.headers();
     let single = |name: &str| {

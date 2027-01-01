@@ -105,7 +105,12 @@ fn yaml(text: &str, has: bool, value: Option<&V>) -> Result<String> {
     for line in text[start..end].split_inclusive('\n') {
         if line.trim_start().starts_with('#') || line.trim().is_empty() {
             replacement.push_str(line)
-        } else if line.contains(" #") {
+        } else if (line.contains(" #") || line.contains("\t#"))
+            // Our writer emits one complete JSON value. A real trailing
+            // comment cannot parse as part of it. Keep rejecting ambiguous YAML.
+            && !line.strip_prefix("x-packetkite:").is_some_and(|raw|
+                serde_json::from_str::<&serde_json::value::RawValue>(raw).is_ok())
+        {
             return Err("Ambiguous inline YAML comment inside the extension".into());
         }
     }

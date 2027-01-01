@@ -152,14 +152,7 @@ impl Contract {
                 variables.push(json!({"key":name,"value":v.as_str().or_else(||v["value"].as_str()).unwrap_or("")}))
             }
             root["variable"] = variables.into();
-            let mut sockets = ext["websockets"].as_array().cloned().unwrap_or_default();
-            for (i, s) in sockets.iter_mut().enumerate() {
-                if !s.is_object() {
-                    return Err("Invalid connection".into());
-                }
-                s["position"] = (root["item"].as_array().map_or(0, Vec::len) + i).into()
-            }
-            root["packetkite"] = json!({"version":1,"askOnUse":ask,"websockets":sockets});
+            root["packetkite"] = json!({"version":1,"askOnUse":ask});
             if let Some(v) = ext.get("layouts") {
                 root["packetkite"]["layouts"] = v.clone()
             }
@@ -190,13 +183,7 @@ impl Contract {
                         remaining = remaining
                             .checked_sub(variant.to_string().len())
                             .ok_or("Expanded variants exceed 32 MiB")?;
-                        let at = list(&mut root["item"])?.len();
                         list(&mut root["item"])?.push(variant);
-                        if let Some(sockets) = root["packetkite"]["websockets"].as_array_mut() {
-                            for (i, v) in sockets.iter_mut().enumerate() {
-                                v["position"] = (at + i + 1).into()
-                            }
-                        }
                     } else {
                         warnings.push("Missing or ambiguous operationId".into());
                         let orphan = json!({"name":saved["name"],"x-operation":format!("unresolved {}",saved["operationId"]),"x-id":saved["operationId"],"request":saved.get("overrides").cloned().unwrap_or_else(||json!({}))});
@@ -204,6 +191,16 @@ impl Contract {
                     }
                 }
             }
+            // Legacy sockets follow every HTTP row, including unresolved variants.
+            let at = list(&mut root["item"])?.len();
+            let mut sockets = ext["websockets"].as_array().cloned().unwrap_or_default();
+            for (i, socket) in sockets.iter_mut().enumerate() {
+                if !socket.is_object() {
+                    return Err("Invalid connection".into());
+                }
+                socket["position"] = (at + i).into();
+            }
+            root["packetkite"]["websockets"] = sockets.into();
             if let Some(workspace) = ext.get("workspace") {
                 let mut saved = workspace.clone();
                 if saved["version"] != 1 {
