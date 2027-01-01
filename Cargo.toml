@@ -26,7 +26,7 @@ memchr = "2"
 async-stream = "0.3"
 rcgen = { version = "0.14", optional=true, default-features=false, features=["aws_lc_rs"] }
 x509-parser = { version = "0.18.1", features = ["verify-aws"] }
-pkcs8 = { version = "0.10.2", features = ["encryption", "pem"] }
+pkcs8 = { version = "0.11.0", features = ["encryption", "pem"] }
 zeroize = "1.9"
 base64 = "0.22"
 digest_auth = "0.4"
