@@ -1,5 +1,20 @@
 # PacketKite handoff
 
+## Direct XML dependency
+
+Replaced the direct xml-rs dependency with xml 1.4.0 to supersede #21.
+The packaging inventory included the original MIT license byte for byte.
+The optional Glow renderer still builds gl_generator with xml-rs 0.8.29.
+No packaging exemptions or application code changes were needed.
+
+Windows GNU passed formatting, strict Clippy, 179 tests, six offline
+export checks and the locked release build. XML coverage includes
+namespaces, mixed content, CDATA, malformed input and DTD rejection.
+Private working set measured 11,128,832 bytes at one window and
+31,412,224 at five. Loopback HTTP returned 200/68 bytes, 404/71 bytes,
+a delay timeout and 200/104857600 bytes. The socket smoke verified
+19 bytes, pong, close 1000 and no automatic connection on restart.
+
 ## Dependency review after the beta.3 draft
 
 Reviewed #15–#20, #22 and #23 together. The four Actions revisions
