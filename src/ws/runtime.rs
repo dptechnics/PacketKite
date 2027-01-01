@@ -373,6 +373,15 @@ impl Session {
                 }
                 10 => self.log("Pong", 10, b, true),
                 _ if !sio => self.log("Received", op, b, false),
+                1 if b == b"1" => {
+                    self.log("Engine.IO CLOSE", 1, b, true);
+                    let _ = timeout(
+                        Duration::from_secs(2),
+                        write(&mut w, 8, &1000u16.to_be_bytes()),
+                    )
+                    .await;
+                    return Ok(());
+                }
                 1 if !state.opened => {
                     let open: Value = serde_json::from_slice(
                         b.strip_prefix(b"0").ok_or("Expected Engine.IO OPEN")?,

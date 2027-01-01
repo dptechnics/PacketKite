@@ -96,6 +96,14 @@ impl Policy {
     pub fn client_auth(&self) -> bool {
         self.client == Some(true)
     }
+    /// Explicit protocol constraints require encryption, even without
+    /// any origin-bound credentials or trust settings.
+    pub fn requires_https(&self) -> bool {
+        self.restricted()
+            || self.min.unwrap_or_default() != Version::Auto
+            || self.max.unwrap_or_default() != Version::Auto
+            || self.exchange.unwrap_or_default() != Exchange::Automatic
+    }
     pub fn restricted(&self) -> bool {
         self.client_auth() || self.has_ca() || self.insecure().is_some()
     }

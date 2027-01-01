@@ -7,6 +7,9 @@ pub(super) struct Page {
     pub wide: bool,
 }
 impl Page {
+    fn has_next(&self, offsets: &[(usize, usize)], total: usize) -> bool {
+        offsets.last().map_or(self.start, |p| p.0) < total
+    }
     fn boundaries(&self) -> Vec<(usize, usize)> {
         let mut offset = self.start;
         let mut v = vec![];
@@ -207,7 +210,7 @@ impl Page {
             if delta < 0.
                 && area.state.clamped_offset().y + area.inner_rect.height() + 1.
                     >= area.content_size.y
-                && self.start + self.text.len() < total
+                && self.has_next(&offsets, total)
             {
                 g.target = Some((self.start / 16384 + 1) * 16384)
             }
@@ -220,6 +223,21 @@ impl Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn beta3_utf16_page_uses_source_offsets() {
+        for (c, total, expected) in [
+            ("中", 40000, true),
+            ("a", 32768, false),
+            ("中", 32768, false),
+        ] {
+            let p = Page {
+                text: c.repeat(8192),
+                start: 16384,
+                wide: true,
+            };
+            assert_eq!(p.has_next(&p.boundaries(), total), expected);
+        }
+    }
     #[test]
     fn scalar_offsets() {
         for wide in [false, true] {

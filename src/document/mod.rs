@@ -198,10 +198,12 @@ fn entry(name: String, req: &Node, policy: Policy) -> Entry {
         None
     };
     let mut draft = Draft {
-        body: req
-            .get("body")
-            .filter(|b| !b.null())
-            .map(|b| std::sync::Arc::new(crate::body::Body::source(b.raw))),
+        body: req.get("body").filter(|b| !b.null()).map(|b| {
+            let mut body = crate::body::Body::source(b.raw);
+            // The parsed index already knows this flag. Keep the payload lazy.
+            body.disabled = b.get("disabled").is_some_and(|v| v.raw == "true");
+            std::sync::Arc::new(body)
+        }),
         encoded_params: std::sync::Arc::new(
             req.get("x-packetkite-encode")
                 .map(|v| v.items.iter().filter_map(Node::text).collect())

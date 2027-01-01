@@ -572,7 +572,7 @@ impl Desktop {
                             ui.label(if !d.redirects {
                                 "Redirects off"
                             } else if matches!(d.method.as_str(), "GET" | "HEAD")
-                                && d.body.is_none()
+                                && !d.has_active_body()
                             {
                                 "Redirects on"
                             } else {

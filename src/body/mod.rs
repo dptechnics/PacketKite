@@ -120,6 +120,11 @@ fn string(v: &V) -> String {
     v.as_str().unwrap_or_default().into()
 }
 impl Body {
+    /// An unopened source might contain a payload. Treat it conservatively
+    /// until preparation resolves the lazy template off the UI thread.
+    pub fn is_active(&self) -> bool {
+        !self.disabled && (self.lazy.is_some() || self.mode != Mode::None)
+    }
     pub fn source(raw: &str) -> Self {
         Self {
             lazy: Some(raw.into()),
@@ -352,7 +357,7 @@ impl Body {
         Ok(v)
     }
     pub(crate) fn needs_resolution(&self) -> bool {
-        !self.disabled
+        self.is_active()
             && (self.mode == Unsupported
                 || [&self.text, &self.variables, &self.operation]
                     .iter()

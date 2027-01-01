@@ -285,7 +285,7 @@ impl Operation {
         let (draft, _, required) = op.resolve(None)?;
         op.origin = destination(&draft.url)?;
         op.tls.validate()?;
-        if op.tls.restricted() && !op.origin.starts_with("https://") {
+        if op.tls.requires_https() && !op.origin.starts_with("https://") {
             return Err("Use HTTPS for this TLS configuration".into());
         }
         op.required = required;
@@ -394,7 +394,7 @@ impl Operation {
         self.draft
             .body
             .iter()
-            .filter(|b| !b.disabled)
+            .filter(|b| b.is_active())
             .flat_map(|b| b.rows.iter())
             .filter(|r| r.file && !r.disabled)
             .map(|r| r.token.clone())
@@ -406,7 +406,7 @@ impl Operation {
             return Err("Protected values cannot change the destination".into());
         }
         let mut opts = Options {
-            body: d.body.take(),
+            body: d.body.take().filter(|b| b.is_active()),
             jar: if d.bypass { None } else { jar },
             redirects: d.redirects,
             protected: !self.required.is_empty() || a.kind != "noauth",

@@ -126,7 +126,8 @@ impl Config {
         h.socket = None;
         h.method = "GET".into();
         h.redirects = false;
-        if h.body.is_some() || !matches!(self.protocol.as_str(), "raw" | "custom" | "socket.io") {
+        if h.has_active_body() || !matches!(self.protocol.as_str(), "raw" | "custom" | "socket.io")
+        {
             return Err("Unsupported socket settings".into());
         }
         h.url = format!(

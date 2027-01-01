@@ -140,7 +140,8 @@ pub(super) fn behavior(ui: &mut Ui, d: &mut Draft, collection: bool, http: bool)
                 .changed();
         }
     });
-    if http && d.redirects && (!matches!(d.method.as_str(), "GET" | "HEAD") || d.body.is_some()) {
+    if http && d.redirects && (!matches!(d.method.as_str(), "GET" | "HEAD") || d.has_active_body())
+    {
         ui.weak("Redirects pause for review unless you send GET or HEAD without a body.");
     }
     changed

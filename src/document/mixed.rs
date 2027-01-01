@@ -237,13 +237,14 @@ fn transform(mut text: String, mode: Mode) -> Result<String, String> {
             };
             text.replace_range(ext.span.clone(), &replaced);
         } else if !lib.values.is_empty() && matches!(mode, Mode::Save) {
-            return url::fields(
-                &text,
+            let replaced = url::fields(
+                root.raw,
                 vec![(
                     "packetkite",
                     json!({"version":1,"layouts":lib.values}).to_string(),
                 )],
-            );
+            )?;
+            text.replace_range(root.span.clone(), &replaced);
         }
     }
     Ok(text)

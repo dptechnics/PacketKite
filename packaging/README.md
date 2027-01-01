@@ -85,7 +85,7 @@ The AppImage combines a pinned MIT-licensed [type-2 runtime](https://github.com/
 with a SquashFS filesystem. Its digest is checked before packaging.
 Keep the [runtime notice](AppImage-LICENSE) with the image. Local builds
 can use appimagetool instead. The Windows job tests replacement of the
-published beta.1 MSI, repair, binary identity, PATH and uninstall.
+published beta.2 MSI, repair, binary identity, PATH and uninstall.
 
 Each native job runs with read-only repository access. On push, the
 assembly job requires all three complete package sets. It compares all

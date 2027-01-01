@@ -778,3 +778,19 @@ names to 128 characters. This summary excludes values. It belongs to the
 live Reply, separate from the cookie jar. Previous, HAR and session
 serialization do not receive those fields. Switching response views
 reads the existing reply without scheduling another send.
+
+## Beta.3 request and persistence boundaries
+
+- Preparation requires HTTPS for explicit TLS versions or a non-automatic
+  exchange preference. The transport repeats this check before connecting.
+  Trust overrides and identities retain their separate origin checks.
+- Only active request bodies enter the transport plan. The document index
+  reads the disabled flag without decoding the lazy payload. Redirect hints
+  and handshake validation use the same active-body rule.
+- Failed WebSocket upgrades report the HTTP status only. Engine.IO CLOSE
+  ends a Socket.IO session without invoking connection-loss recovery.
+- Failed logbook appends truncate partial writes while holding the storage
+  lock. Only bytes still present after rollback remain charged.
+- The YAML writer recognizes its own complete inline JSON value before
+  rejecting ambiguous comments. Shared layout insertion replaces only
+  the indexed root object. Legacy socket positions follow all HTTP rows.

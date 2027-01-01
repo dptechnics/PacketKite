@@ -96,7 +96,7 @@ impl Entity {
             replay: Some(b),
             stream: None,
         };
-        let Some(body) = body.filter(|b| !b.disabled && b.mode != Mode::None) else {
+        let Some(body) = body.filter(|b| b.is_active()) else {
             return Ok(memory(Bytes::new()));
         };
         let mut mime = body.mode.mime().to_owned();

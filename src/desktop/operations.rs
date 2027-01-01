@@ -598,11 +598,7 @@ impl Desktop {
                     {
                         self.tabs[i].key = Some((path.clone(), *id));
                         if update.target.close {
-                            self.tabs.remove(i);
-                            if self.tabs.is_empty() {
-                                self.tabs.push(Tab::temporary())
-                            }
-                            self.current = self.current.min(self.tabs.len() - 1);
+                            self.remove_tab_view(i);
                             self.quit = update.target.quit;
                         }
                     } else if update.target.tab.is_none() {
@@ -621,4 +617,32 @@ impl Desktop {
         self.bind(ctx, s);
         ctx.request_repaint();
     }
+}
+
+#[tokio::test]
+async fn beta3_save_close_preserves_active_tab() {
+    let mut app = Desktop::default();
+    let mut store = Store::default();
+    let ctx = Context::default();
+    app.tabs = (0..4).map(|_| Tab::temporary()).collect();
+    app.current = 2;
+    let active = app.tabs[2].id;
+    app.bind(&ctx, &mut store);
+    store.views.get_mut(&app.id).unwrap().updates.push(
+        Update {
+            keys: HashMap::new(),
+            new: Some(("collection.json".into(), 0)),
+            created: None,
+            target: Target {
+                window: app.id,
+                tab: Some(app.tabs[0].id),
+                close: true,
+                quit: false,
+            },
+        }
+        .into(),
+    );
+    app.updates(&mut store, &ctx);
+    assert_eq!(app.tabs.len(), 3);
+    assert_eq!(app.tabs[app.current].id, active);
 }

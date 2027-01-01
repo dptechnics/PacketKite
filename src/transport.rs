@@ -602,7 +602,9 @@ async fn connect(
         .map_err(|_| "Invalid destination")?
         .origin()
         .ascii_serialization();
-    if ctx.policy.restricted() && (!secure || ctx.approved_origin.as_ref() != Some(&origin)) {
+    if (!secure && ctx.policy.requires_https())
+        || (ctx.policy.restricted() && ctx.approved_origin.as_ref() != Some(&origin))
+    {
         return Err("TLS · Review the destination before applying local TLS settings".into());
     }
     let dial = || async {

@@ -331,3 +331,58 @@ fn parameter_style_matrix_and_operation_isolation() {
     assert!(doc.entries[0].blocked.is_none());
     assert!(doc.entries[1].blocked.is_some());
 }
+
+#[test]
+fn beta3_yaml_hash_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spec.yaml");
+    fs::write(&path, CLEAN).unwrap();
+    for value in [r#"Get \"item\" #1"#, "see #42"] {
+        let doc = Document::open(&path).unwrap();
+        let mut d = doc.entries[0].draft.clone();
+        d.headers = vec![Header {
+            key: "X-Label".into(),
+            value: value.into(),
+            disabled: false,
+        }];
+        doc.save(&Edits::from([(0, d)])).unwrap().unwrap();
+        let saved = Document::open(&path).unwrap();
+        assert_eq!(saved.entries[0].draft.headers[0].value, value);
+    }
+    let out = dir.path().join("clean.yaml");
+    Document::open(&path).unwrap().clean_openapi(&out).unwrap();
+    assert_eq!(fs::read_to_string(out).unwrap(), CLEAN);
+    let source = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{} # preserve\n", source.trim_end())).unwrap();
+    assert!(
+        Document::open(&path)
+            .unwrap()
+            .clean_openapi(&dir.path().join("unsafe.yaml"))
+            .is_err()
+    );
+}
+
+#[test]
+fn beta3_legacy_orphans_precede_sockets() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spec.json");
+    let mut spec: serde_json::Value = serde_json::from_str(JSON).unwrap();
+    let ext = &mut spec["x-packetkite"];
+    ext["requests"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"Gone","operationId":"gone"}));
+    ext["websockets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name":"Second","url":"ws://127.0.0.1/","protocol":"raw"}));
+    fs::write(&path, spec.to_string()).unwrap();
+    let doc = Document::open(&path).unwrap();
+    assert_eq!(
+        doc.entries
+            .iter()
+            .map(|e| e.draft.socket.is_some())
+            .collect::<Vec<_>>(),
+        [false, false, false, true, true]
+    );
+}

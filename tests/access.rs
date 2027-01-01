@@ -428,3 +428,76 @@ async fn protected_redirect_matrix_never_reaches_second_listener() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn beta3_inactive_bodies_follow_redirects() {
+    use packetkite::body::{Body, Mode};
+    for (disabled, mode) in [(true, Mode::Text), (false, Mode::None)] {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let d = Draft {
+            url: format!("http://{}/", l.local_addr().unwrap()),
+            redirects: true,
+            body: Some(
+                Body {
+                    mode,
+                    disabled,
+                    text: "unused".into(),
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            ..Default::default()
+        };
+        let task = tokio::spawn(transport::send(d.plan().unwrap()));
+        serve(
+            &l,
+            "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n",
+        )
+        .await;
+        assert!(serve(&l, OK).await.starts_with("GET /next "));
+        task.await.unwrap().unwrap();
+    }
+}
+
+#[test]
+fn beta3_explicit_tls_requires_secure_transport() {
+    use packetkite::tls::{Exchange, Policy, Version};
+    for policy in [
+        Policy {
+            min: Some(Version::V13),
+            ..Default::default()
+        },
+        Policy {
+            max: Some(Version::V12),
+            ..Default::default()
+        },
+        Policy {
+            exchange: Some(Exchange::RequireHybrid),
+            ..Default::default()
+        },
+        Policy {
+            exchange: Some(Exchange::PreferHybrid),
+            ..Default::default()
+        },
+    ] {
+        let d = draft("http://127.0.0.1/");
+        let mut profile = Profile {
+            tls: Some(Box::new(policy)),
+            ..Default::default()
+        };
+        assert_eq!(
+            Operation::prepare(&d, &profile, &[]).err().as_deref(),
+            Some("Use HTTPS for this TLS configuration")
+        );
+        let mut secure = d.clone();
+        secure.url = "https://127.0.0.1/".into();
+        assert!(Operation::prepare(&secure, &profile, &[]).is_ok());
+        profile.tls = Some(Box::new(Policy {
+            min: Some(Version::Auto),
+            max: Some(Version::Auto),
+            exchange: Some(Exchange::Automatic),
+            ..Default::default()
+        }));
+        assert!(Operation::prepare(&d, &profile, &[]).is_ok());
+    }
+}
