@@ -249,14 +249,16 @@ async fn key_formats_and_passwords() {
     let mut f = files(&lab);
     let key = f.key.clone().unwrap();
     let bytes = fs::read(&key).unwrap();
-    let pk = pkcs8::PrivateKeyInfo::try_from(bytes.as_slice()).unwrap();
+    let pk = pkcs8::PrivateKeyInfoRef::try_from(bytes.as_slice()).unwrap();
     let pem = pkcs8::der::EncodePem::to_pem(&pk, pkcs8::LineEnding::LF).unwrap();
     fs::write(&key, pem).unwrap();
     send(&lab, settings(true)).await.unwrap();
     let encrypted = pk
         .encrypt_with_params(
-            pkcs8::pkcs5::pbes2::Parameters::pbkdf2_sha256_aes256cbc(1000, &[2; 16], &[7; 16])
-                .unwrap(),
+            pkcs8::pkcs5::pbes2::Parameters::generate_pbkdf2_sha256_aes256cbc(
+                1000, &[2; 16], [7; 16],
+            )
+            .unwrap(),
             "fixture-password-525",
         )
         .unwrap();
@@ -522,8 +524,8 @@ async fn sec1_rsa_and_invalid_client_chain() {
     );
     let rsa = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
     let der = rsa.serialize_der();
-    let info = pkcs8::PrivateKeyInfo::try_from(der.as_slice()).unwrap();
-    fs::write(path, info.private_key).unwrap();
+    let info = pkcs8::PrivateKeyInfoRef::try_from(der.as_slice()).unwrap();
+    fs::write(path, info.private_key.as_bytes()).unwrap();
     let mut params = rcgen::CertificateParams::new(vec![]).unwrap();
     fs::write(cert, params.self_signed(&rsa).unwrap().der()).unwrap();
     let server = Lab::start(Default::default()).await;

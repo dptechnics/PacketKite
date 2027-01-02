@@ -9,13 +9,13 @@ Each link opens the corresponding crate's published source and license informati
 | [time 0.3.55](https://docs.rs/crate/time/0.3.55/source/) | MIT OR Apache-2.0 |
 | [minicbor 2.3.1](https://docs.rs/crate/minicbor/2.3.1/source/) | BlueOak-1.0.0 |
 | [async-stream 0.3.6](https://docs.rs/crate/async-stream/0.3.6/source/) | MIT |
-| [brotli 8.0.4](https://docs.rs/crate/brotli/8.0.4/source/) | BSD-3-Clause AND MIT |
+| [brotli 9.1.6](https://docs.rs/crate/brotli/9.1.6/source/) | BSD-3-Clause AND MIT |
 | [image 0.25.10](https://docs.rs/crate/image/0.25.10/source/) | MIT OR Apache-2.0 |
 | [flate2 1.2.0](https://docs.rs/crate/flate2/1.2.0/source/) | MIT OR Apache-2.0 |
 | [memchr 2.8.4](https://docs.rs/crate/memchr/2.8.4/source/) | Unlicense OR MIT |
 | [xml 1.4.0](https://docs.rs/crate/xml/1.4.0/source/) | MIT |
 | [aws-lc-rs 1.20.0](https://docs.rs/crate/aws-lc-rs/1.20.0/source/) | ISC AND (Apache-2.0 OR ISC) |
-| [base64 0.22.1](https://docs.rs/crate/base64/0.22.1/source/) | MIT OR Apache-2.0 |
+| [base64 0.23.1](https://docs.rs/crate/base64/0.23.1/source/) | MIT OR Apache-2.0 |
 | [cookie_store 0.22.1](https://docs.rs/crate/cookie_store/0.22.1/source/) | MIT OR Apache-2.0 |
 | [digest_auth 0.4.0](https://docs.rs/crate/digest_auth/0.4.0/source/) | MIT |
 | [keyring 3.6.3](https://docs.rs/crate/keyring/3.6.3/source/) | MIT OR Apache-2.0 |
@@ -30,10 +30,10 @@ Each link opens the corresponding crate's published source and license informati
 | [eframe 0.38.1](https://docs.rs/crate/eframe/0.38.1/source/) | MIT OR Apache-2.0 |
 | [http-body-util 0.1.5](https://docs.rs/crate/http-body-util/0.1.5/source/) | MIT |
 | [hyper 1.13.1](https://docs.rs/crate/hyper/1.13.1/source/) | MIT |
-| [hyper-util 0.1.22](https://docs.rs/crate/hyper-util/0.1.22/source/) | MIT |
+| [hyper-util 0.1.23](https://docs.rs/crate/hyper-util/0.1.23/source/) | MIT |
 | [png 0.18.1](https://docs.rs/crate/png/0.18.1/source/) (review feature) | MIT OR Apache-2.0 |
 | [notify 9.0.1](https://docs.rs/crate/notify/9.0.1/source/) | CC0-1.0 |
-| [pkcs8 0.10.2](https://docs.rs/crate/pkcs8/0.10.2/source/) | MIT OR Apache-2.0 |
+| [pkcs8 0.11.0](https://docs.rs/crate/pkcs8/0.11.0/source/) | MIT OR Apache-2.0 |
 | [x509-parser 0.18.1](https://docs.rs/crate/x509-parser/0.18.1/source/) | MIT OR Apache-2.0 |
 | [zeroize 1.9.2](https://docs.rs/crate/zeroize/1.9.2/source/) | MIT OR Apache-2.0 |
 | [rcgen 0.14.12](https://docs.rs/crate/rcgen/0.14.12/source/) (tests and opt-in review only) | MIT OR Apache-2.0 |

@@ -1,5 +1,26 @@
 # PacketKite handoff
 
+## Dependency integration · 2 January 2027
+
+Combined #25–#28 for hyper-util 0.1.23, pkcs8 0.11.0, base64 0.23.1
+and brotli 9.1.6. Updated third-party notices. PKCS#8 loading uses the
+borrowed type and retains the existing limits. The new Brotli test
+checks a binary response and the 4 MiB decoded limit. After a 403 on
+the AppImage runtime request, the workflow uses its read-only token
+for the pinned asset. The digest check is unchanged.
+
+The packager now selects the resolved alloc-no-stdlib version. The
+local inventory of 269 dependencies included the 3.0.0 sibling license
+byte for byte. Temporary tests ignored a stale 2.0.4 cache and rejected
+missing, ambiguous and mismatched sources.
+
+Windows GNU passed formatting, strict Clippy, 180 tests, six offline
+exports and the locked release build. Private working set measured
+10,813,440 bytes at one window and 31,567,872 at five. Loopback HTTP
+returned 200/68 bytes, 404/71, a delay timeout and 200/104857600.
+The socket smoke verified 19 bytes, pong, close 1000 and no automatic
+connection on restart. The published beta.3 files are unchanged.
+
 ## Beta.3 publication
 
 Published [v0.1.0-beta.3](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.3)

@@ -31,7 +31,8 @@ def inventory(dest):
     registry = Path(os.environ.get("CARGO_HOME", Path.home()/".cargo"))/"registry"/"src"
     lines = set()
     supplemental = set()
-    for entry in sorted(set(line.removesuffix(" (*)") for line in tree.splitlines())):
+    entries = sorted(set(line.removesuffix(" (*)") for line in tree.splitlines()))
+    for entry in entries:
         package, license_id = entry.removesuffix(" (*)").split("|", 1)
         name, version = package.split()[:2]
         if name == "packetkite":
@@ -55,11 +56,20 @@ def inventory(dest):
                 origin = next(registry.glob("*/error-code-3.4.0/LICENSE"))
                 label = "Boost 1.0 standard text from error-code 3.4.0"
             elif name == "alloc-stdlib" and license_id == "BSD-3-Clause":
-                origin = next(registry.glob("*/alloc-no-stdlib-2.0.4/LICENSE"))
+                # Use only the sibling selected by this build, never another
+                # version left in the local Cargo cache.
+                versions = {row.split("|", 1)[0].split()[1].removeprefix("v")
+                            for row in entries if row.startswith("alloc-no-stdlib ")}
+                if len(versions) != 1:
+                    raise ValueError("Expected one resolved alloc-no-stdlib version")
+                sibling_version = versions.pop()
+                origin = src.parent / ("alloc-no-stdlib-" + sibling_version) / "LICENSE"
+                if not origin.is_file():
+                    raise ValueError("Missing allocator sibling license")
                 sibling = tomllib.loads(origin.with_name("Cargo.toml").read_text(encoding="utf-8"))["package"]
                 if manifest["repository"] != sibling["repository"] or manifest["license"] != sibling["license"]:
                     raise ValueError("Allocator source mismatch")
-                label = "Shared repository license from alloc-no-stdlib 2.0.4"
+                label = f"Shared repository license from alloc-no-stdlib {sibling_version}"
             else:
                 raise ValueError("Review missing license for " + folder)
             target=dest/"licenses"/folder
