@@ -128,6 +128,31 @@ async fn cancel_upload_and_download() {
     }
 }
 #[test]
+fn brotli_response_and_decoded_limit() {
+    fn encoded(bytes: &[u8]) -> Vec<u8> {
+        let mut output = Vec::new();
+        {
+            let mut writer = brotli::CompressorWriter::new(&mut output, 16384, 1, 20);
+            writer.write_all(bytes).unwrap();
+        }
+        output
+    }
+    let stop = AtomicBool::new(false);
+    let plain = b"PacketKite\0response";
+    let compressed = encoded(plain);
+    assert_eq!(
+        data::decompress(&compressed[..], "br", &stop).unwrap(),
+        plain
+    );
+    let large = encoded(&vec![0; (4 << 20) + 1]);
+    assert!(
+        data::decompress(&large[..], "br", &stop)
+            .unwrap_err()
+            .contains("exceeds")
+    );
+}
+
+#[test]
 fn compression_and_limits() {
     use flate2::{
         Compression,

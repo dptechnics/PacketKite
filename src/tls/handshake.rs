@@ -151,7 +151,7 @@ fn private_key(bytes: &[u8], password: Option<&str>) -> Result<PrivateKeyDer<'st
     } else {
         bytes
     };
-    if let Ok(enc) = pkcs8::EncryptedPrivateKeyInfo::try_from(der) {
+    if let Ok(enc) = pkcs8::EncryptedPrivateKeyInfoRef::try_from(der) {
         let pass = password.ok_or("Encrypted PKCS#8 key requires Ask on use")?;
         use pkcs8::pkcs5::pbes2::Kdf;
         let params = enc

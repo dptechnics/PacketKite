@@ -46,8 +46,10 @@ jobs:
       - run: cargo build --locked --release
       - name: Fetch pinned AppImage runtime
         if: matrix.os == 'ubuntu-24.04'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          curl -fsSL --retry 3 -H 'Accept: application/octet-stream' https://api.github.com/repos/AppImage/type2-runtime/releases/assets/657374641 -o "$RUNNER_TEMP/runtime"
+          curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/octet-stream' https://api.github.com/repos/AppImage/type2-runtime/releases/assets/657374641 -o "$RUNNER_TEMP/runtime"
           echo "PACKETKITE_APPIMAGE_RUNTIME=$RUNNER_TEMP/runtime" >> "$GITHUB_ENV"
       - name: Package native binaries
         if: runner.os != 'macOS'
