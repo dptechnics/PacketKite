@@ -1,5 +1,13 @@
 # PacketKite handoff
 
+## Beta.3 publication
+
+Published [v0.1.0-beta.3](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.3)
+as Latest from [7364df9](https://github.com/dptechnics/PacketKite/commit/7364df9).
+Verified the notes and all nine asset hashes against the tested candidate
+from [the release workflow](https://github.com/dptechnics/PacketKite/actions/runs/53132347621).
+The later dependency changes in #24 and #29 are outside this release.
+
 ## Direct XML dependency
 
 Replaced the direct xml-rs dependency with xml 1.4.0 to supersede #21.

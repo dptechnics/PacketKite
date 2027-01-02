@@ -4,15 +4,15 @@ PacketKite is a native Rust desktop client for HTTP, WebSocket and
 Socket.IO. Open a Postman Collection v2.1 or OpenAPI 3 file, edit requests
 and inspect responses without an account or a browser runtime.
 
-## Download v0.1.0-beta.2
+## Download v0.1.0-beta.3
 
 | Platform | Downloads |
 | --- | --- |
-| Windows x64 | [MSI installer](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-windows-x86_64.msi) · [Portable ZIP](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-windows-x86_64.zip) |
-| Linux x64 | [DEB](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-x86_64.deb) · [RPM](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-x86_64.rpm) · [AppImage](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-x86_64.AppImage) |
-| Linux ARM64 | [DEB](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-aarch64.deb) · [tar.gz](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-linux-aarch64.tar.gz) |
+| Windows x64 | [MSI installer](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/packetkite-0.1.0-beta.3-windows-x86_64.msi) · [Portable ZIP](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/packetkite-0.1.0-beta.3-windows-x86_64.zip) |
+| Linux x64 | [DEB](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/packetkite-0.1.0-beta.3-linux-x86_64.deb) · [RPM](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/packetkite-0.1.0-beta.3-linux-x86_64.rpm) · [AppImage](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/packetkite-0.1.0-beta.3-linux-x86_64.AppImage) |
+| Linux ARM64 | [DEB](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/packetkite-0.1.0-beta.3-linux-aarch64.deb) · [tar.gz](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/packetkite-0.1.0-beta.3-linux-aarch64.tar.gz) |
 
-[Release notes](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.2) · [SHA256SUMS](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/SHA256SUMS) · [Source ZIP](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/packetkite-0.1.0-beta.2-source.zip) · [Verify a download](#verify-a-download)
+[Release notes](https://github.com/dptechnics/PacketKite/releases/tag/v0.1.0-beta.3) · [SHA256SUMS](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/SHA256SUMS) · [Source ZIP](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/packetkite-0.1.0-beta.3-source.zip) · [Verify a download](#verify-a-download)
 
 ![PacketKite in dark mode showing a GET request for weather station devices and a formatted JSON response with HTTP 200 OK.](docs/screenshots/http-dark.png)
 
@@ -21,7 +21,7 @@ and inspect responses without an account or a browser runtime.
 ### Windows x64
 
 The Windows packages are unsigned. Compare the SHA-256 hash of your
-download with the matching line in [SHA256SUMS](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.2/SHA256SUMS).
+download with the matching line in [SHA256SUMS](https://github.com/dptechnics/PacketKite/releases/download/v0.1.0-beta.3/SHA256SUMS).
 
 - **Portable ZIP** — extract the whole archive and run `packetkite.exe`.
   Keep `kite.exe` beside it. No administrator access is required.
@@ -59,7 +59,7 @@ run on GitHub-hosted Linux, Windows and macOS machines. For releases
 built by this workflow, verify a downloaded file using a recent GitHub CLI.
 
 ```sh
-gh attestation verify packetkite-0.1.0-beta.2-linux-x86_64.deb --repo dptechnics/PacketKite --signer-workflow dptechnics/PacketKite/.github/workflows/native.yml
+gh attestation verify packetkite-0.1.0-beta.3-linux-x86_64.deb --repo dptechnics/PacketKite --signer-workflow dptechnics/PacketKite/.github/workflows/native.yml
 ```
 
 Check the reported commit against the release. See the [packaging guide](packaging/README.md)
